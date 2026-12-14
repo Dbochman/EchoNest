@@ -47,8 +47,6 @@ app.config['GOOGLE_DOMAIN'] = 'spotify.com'
 app.url_map.strict_slashes = False
 #auth = GoogleAuth(app)
 
-print(CONF)
-
 # Notify Slack on container start (every deploy rebuilds the container)
 slack.notify_deploy()
 
@@ -200,7 +198,8 @@ except Exception as e:
     nest_manager = None
 
 auth = spotipy.oauth2.SpotifyClientCredentials(CONF.SPOTIFY_CLIENT_ID, CONF.SPOTIFY_CLIENT_SECRET)
-auth.get_access_token()
+if not os.environ.get('SKIP_SPOTIFY_PREFETCH'):
+    auth.get_access_token()
 
 # SoundCloud OAuth token cache (shared across all users)
 _soundcloud_token = None
@@ -350,8 +349,7 @@ class MusicNamespace(WebSocketManager):
         self.nest_id = nest_id
         # Create a per-nest DB instance
         self.db = DB(init_history_to_redis=False, nest_id=nest_id)
-        self.auth = spotipy.oauth2.SpotifyOAuth(CONF.SPOTIFY_CLIENT_ID, CONF.SPOTIFY_CLIENT_SECRET, SPOTIFY_REDIRECT_URI,
-                                                "prosecco:%s" % email, scope="streaming user-read-currently-playing user-read-playback-state user-modify-playback-state", cache_path="%s/%s" % (CONF.OAUTH_CACHE_PATH, email))
+        self.auth = _spotify_oauth(email)
         # Join nest on connect
         if nest_manager:
             try:
@@ -571,7 +569,7 @@ class MusicNamespace(WebSocketManager):
 
     def on_fetch_auth_token(self):
         logger.debug("fetch auth token")
-        token = self.auth.get_cached_token()
+        token = _cached_spotify_token(self.auth)
         if token:
             logger.debug("update")
             self.emit('auth_token_update', dict(token=token['access_token'],
@@ -869,6 +867,28 @@ else:
 
 logger.info('OAuth redirect URIs: %s, %s', REDIRECT_URI, SPOTIFY_REDIRECT_URI)
 
+SPOTIFY_CONNECT_SCOPE = "streaming user-read-currently-playing user-read-playback-state user-modify-playback-state"
+
+
+def _spotify_oauth(email):
+    cache = spotipy.cache_handler.CacheFileHandler(
+        cache_path="%s/%s" % (CONF.OAUTH_CACHE_PATH, email))
+    return spotipy.oauth2.SpotifyOAuth(
+        CONF.SPOTIFY_CLIENT_ID, CONF.SPOTIFY_CLIENT_SECRET, SPOTIFY_REDIRECT_URI,
+        "prosecco:%s" % email, scope=SPOTIFY_CONNECT_SCOPE, cache_handler=cache,
+        requests_timeout=5)
+
+
+def _cached_spotify_token(auth):
+    """A failed Spotify refresh must not prevent Google sign-in or reconnection."""
+    try:
+        return auth.validate_token(auth.cache_handler.get_cached_token())
+    except (spotipy.exceptions.SpotifyOauthError, requests.RequestException) as exc:
+        # Keep the cache intact in case the failure is temporary.
+        logger.warning("Spotify token refresh failed (%s)", type(exc).__name__)
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Auth decorators (must be defined before routes that use them)
 # ---------------------------------------------------------------------------
@@ -1035,13 +1055,7 @@ def auth_callback():
     analytics.track(d._r, 'login', email)
 
     # If already linked to Spotify, go home; otherwise prompt to connect.
-    cache_path = "%s/%s" % (CONF.OAUTH_CACHE_PATH, email)
-    sp_auth = spotipy.oauth2.SpotifyOAuth(
-        CONF.SPOTIFY_CLIENT_ID, CONF.SPOTIFY_CLIENT_SECRET, SPOTIFY_REDIRECT_URI,
-        "prosecco:%s" % email,
-        scope="streaming user-read-currently-playing user-read-playback-state user-modify-playback-state",
-        cache_path=cache_path)
-    if sp_auth.get_cached_token():
+    if _cached_spotify_token(_spotify_oauth(email)):
         return redirect('/')
     return render_template('spotify_prompt.html', email=email)
 
@@ -1064,30 +1078,33 @@ def spotify_authorize():
     if not email:
         return redirect('/login/')
     analytics.track(d._r, 'spotify_oauth_reconnect', email)
-    cache_path = "%s/%s" % (CONF.OAUTH_CACHE_PATH, email)
+    auth = _spotify_oauth(email)
     if request.args.get('force') == '1':
         try:
-            os.remove(cache_path)
+            os.remove(auth.cache_handler.cache_path)
         except OSError:
             pass
-    auth = spotipy.oauth2.SpotifyOAuth(
-        CONF.SPOTIFY_CLIENT_ID, CONF.SPOTIFY_CLIENT_SECRET, SPOTIFY_REDIRECT_URI,
-        "prosecco:%s" % email,
-        scope="streaming user-read-currently-playing user-read-playback-state user-modify-playback-state",
-        cache_path=cache_path)
     return redirect(auth.get_authorize_url())
 
 
 @app.route('/authentication/spotify_callback/')
 def spotify_callback():
+    email = session['email']
+    code = request.args.get('code')
+    if not code:
+        return render_template('spotify_prompt.html', email=email, connect_failed=True)
     try:
         os.makedirs(CONF.OAUTH_CACHE_PATH)
     except Exception:
         pass
-    auth = spotipy.oauth2.SpotifyOAuth(CONF.SPOTIFY_CLIENT_ID, CONF.SPOTIFY_CLIENT_SECRET, SPOTIFY_REDIRECT_URI,
-                                       "prosecco:%s" % session['email'], scope="streaming user-read-currently-playing user-read-playback-state user-modify-playback-state", cache_path="%s/%s" % (CONF.OAUTH_CACHE_PATH, session['email']))
-    auth.get_access_token(request.values['code'])
-    analytics.track(d._r, 'spotify_oauth_refresh', session['email'])
+    auth = _spotify_oauth(email)
+    try:
+        # A fresh authorization code must replace even a revoked cached grant.
+        auth.get_access_token(code, check_cache=False, as_dict=False)
+    except (spotipy.exceptions.SpotifyOauthError, requests.RequestException) as exc:
+        logger.warning("Spotify authorization failed (%s)", type(exc).__name__)
+        return render_template('spotify_prompt.html', email=email, connect_failed=True)
+    analytics.track(d._r, 'spotify_oauth_refresh', email)
     return redirect('/spotify_connect/')
 
 USEFUL_PROPS = ('artist', 'big_img', 'id', 'img', 'src', 'title', 'trackid', 'user',)
@@ -1752,9 +1769,6 @@ def api_add_song():
 # Spotify Connect (device control) API
 # ---------------------------------------------------------------------------
 
-SPOTIFY_CONNECT_SCOPE = "streaming user-read-currently-playing user-read-playback-state user-modify-playback-state"
-
-
 def _get_spotify_client():
     """Build a Spotify client from the cached OAuth token for ECHONEST_SPOTIFY_EMAIL.
 
@@ -1769,12 +1783,7 @@ def _get_spotify_client():
     except Exception:
         pass
 
-    sp_auth = spotipy.oauth2.SpotifyOAuth(
-        CONF.SPOTIFY_CLIENT_ID, CONF.SPOTIFY_CLIENT_SECRET, SPOTIFY_REDIRECT_URI,
-        "prosecco:%s" % email, scope=SPOTIFY_CONNECT_SCOPE,
-        cache_path="%s/%s" % (CONF.OAUTH_CACHE_PATH, email))
-
-    token_info = sp_auth.get_cached_token()
+    token_info = _cached_spotify_token(_spotify_oauth(email))
     if not token_info:
         analytics.track(d._r, 'spotify_oauth_stale', email)
         return None, "No cached Spotify token for %s — visit the web UI and click 'sync audio' first" % email

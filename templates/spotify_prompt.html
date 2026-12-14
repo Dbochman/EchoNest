@@ -43,7 +43,11 @@
     <body>
         <div class="prompt-container">
             <h1>You're in!</h1>
+            {% if connect_failed %}
+            <p class="subtitle" role="alert">Spotify connection failed. Try again or skip for now.</p>
+            {% else %}
             <p class="subtitle">One more step to start listening.</p>
+            {% endif %}
 
             <div class="checklist">
                 <div>&#10003; Signed in as <strong>{{ email }}</strong></div>
