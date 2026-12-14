@@ -40,10 +40,10 @@
 
             <p style="color: #aaa; font-size: 13px; margin-bottom: 24px;">
                 Spotify playback requires Premium and access to this app.<br>
-                Start a song in Spotify before syncing.
+                {% if sync == 'browser' %}Reconnect to listen in this browser.{% else %}Start a song in Spotify before syncing another device.{% endif %}
             </p>
 
-            <a href="{{ url_for('spotify_authorize', nest=nest_code, sync=1 if sync else 0) }}" class="btn-spotify">Try again</a>
+            <a href="{{ url_for('spotify_authorize', nest=nest_code, sync=sync or 0) }}" class="btn-spotify">Try again</a>
             <a href="{{ queue_path }}" class="btn-skip">Back to queue</a>
         </div>
     </body>

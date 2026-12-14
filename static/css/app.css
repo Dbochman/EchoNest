@@ -516,13 +516,34 @@ background-position: center center;
     cursor: pointer;
 }
 .audio-options .spotify-link { margin-top: 12px; }
-.audio-dismiss {
-    padding: 12px 8px 4px;
+.sync-audio-btn {
+    background: transparent;
+    border: 0;
+    color: var(--accent-color);
+    font-family: inherit;
+    cursor: pointer;
+}
+.browser-status, .audio-device, .audio-enable {
+    display: block;
+    clear: both;
+    width: 100%;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 10px 16px;
+    text-align: center;
+    font-size: 14px;
+    color: #ccc;
+}
+.audio-dismiss, .audio-device, .audio-enable {
+    padding: 12px 8px;
     color: #eee;
     background: transparent;
     border: 0;
     text-decoration: underline;
+    cursor: pointer;
 }
+.audio-enable { color: var(--accent-color); }
+.browser-status:empty, .audio-device[hidden], .audio-enable[hidden],
 .audio-options[hidden], .sync-audio-btn[hidden], .spotify-link[hidden], #connect-spotify[hidden] {
     display: none;
 }

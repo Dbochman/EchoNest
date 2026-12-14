@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import time
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import Mock
 
 import pytest
@@ -208,6 +209,111 @@ class TestAuthGate:
         socket = Mock(email='new@allowed.com')
         app.MusicNamespace.on_fetch_auth_token(socket)
         socket.emit.assert_called_once_with('auth_token_refresh', '/spotify_connect/authorize')
+
+    def test_browser_only_requests_extra_scopes_for_browser_playback(self, client, cached_token):
+        import app
+
+        with client.session_transaction() as session:
+            session['email'] = cached_token.name
+        for mode, expected in [('1', app.SPOTIFY_CONNECT_SCOPE), ('browser', app.SPOTIFY_BROWSER_SCOPE)]:
+            start = client.get('/spotify_connect/authorize?sync=' + mode)
+            scopes = parse_qs(urlsplit(start.location).query)['scope'][0].split()
+            assert set(scopes) == set(expected.split())
+        assert {'streaming', 'user-read-email', 'user-read-private'} <= set(scopes)
+
+        # A grant for another device remains usable after a browser opt-in prompt.
+        token = json.loads(cached_token.read_text())
+        token['expires_at'] = int(time.time()) + 3600
+        cached_token.write_text(json.dumps(token))
+        socket = Mock(email=cached_token.name)
+        app.MusicNamespace.on_fetch_auth_token(socket, True)
+        socket.emit.assert_called_once_with('auth_token_refresh', '/spotify_connect/authorize', True)
+        app.MusicNamespace.on_fetch_auth_token(socket)
+        event, payload = socket.emit.call_args.args
+        assert event == 'auth_token_update' and not payload['browser']
+        token['scope'] = app.SPOTIFY_BROWSER_SCOPE
+        cached_token.write_text(json.dumps(token))
+        app.MusicNamespace.on_fetch_auth_token(socket, True)
+        event, payload = socket.emit.call_args.args
+        assert event == 'auth_token_update' and payload['browser']
+
+    def test_browser_tokens_sent_only_to_the_requesting_listener(self, client, tmp_path, monkeypatch):
+        import app
+
+        monkeypatch.setattr(app, 'nest_manager', None)
+        monkeypatch.setattr(app, 'DB', Mock(return_value=app.d))
+        monkeypatch.setattr(app.MusicNamespace, 'spawn', Mock())
+        listeners = []
+        for i in range(6):
+            email = f'listener{i}@example.test'
+            token = f'fixture-{i}'
+            (tmp_path / email).write_text(json.dumps({
+                'scope': app.SPOTIFY_BROWSER_SCOPE, 'access_token': token,
+                'expires_at': int(time.time()) + 3600,
+            }))
+            ws = Mock()
+            with app.app.test_request_context('/socket', environ_overrides={'wsgi.websocket': ws}):
+                listeners.append((app.MusicNamespace(email, 0), ws, token))
+
+        jobs = [app.gevent.spawn(listener.on_fetch_auth_token, True) for listener, _, _ in listeners]
+        app.gevent.joinall(jobs, raise_error=True)
+        for _, ws, expected in listeners:
+            ws.send.assert_called_once()
+            event, data = json.loads(ws.send.call_args.args[0][1:])
+            assert event == 'auth_token_update' and data['browser']
+            assert data['token'] == expected
+
+    def test_browser_auth_retry_and_return(self, client, monkeypatch):
+        manager = Mock()
+        manager.get_nest.return_value = {'code': 'X7K2P', 'nest_id': 'X7K2P'}
+        monkeypatch.setattr('app.nest_manager', manager)
+        monkeypatch.setattr(SpotifyOAuth, 'get_access_token', Mock())
+        with client.session_transaction() as session:
+            session['email'] = 'user@allowed.com'
+        start = '/spotify_connect/authorize?nest=X7K2P&sync=browser'
+        client.get(start)
+        failed = client.get('/authentication/spotify_callback?error=access_denied')
+        assert b'sync=browser' in failed.data
+        client.get(start)
+        queue = client.get('/authentication/spotify_callback?code=fresh', follow_redirects=True)
+        assert queue.request.path == '/nest/X7K2P'
+        assert b'window.RESUME_AUDIO = "browser"' in queue.data
+        assert b'Listen here' in queue.data and b'Sync another device' in queue.data
+        assert b'spotify-browser.js' in queue.data
+        assert b'window.RESUME_AUDIO = false' in client.get(queue.request.path).data
+
+    def test_playback_diagnostics_are_bounded_and_exclude_client_text(self, client, caplog):
+        import app
+
+        socket = Mock(playback_reports=0, playback_trace='test1234')
+        receive = app.MusicNamespace.on_browser_playback
+        with caplog.at_level('INFO', logger=app.logger.name):
+            receive(socket, 'play_result', 2, 715, 404)
+            receive(socket, 'sensitive\nforged', 2, 715, 404)
+            receive(socket, ['play'], 2, 715, 404)
+            receive(socket, 'play', 2, 'sensitive', 404)
+            receive(socket, 'play', True, 715, 404)
+            receive(socket, 'play', 2, 715, 700)
+            receive(socket, 'play', 2, 715, 404, 'sensitive')
+            assert socket.playback_reports == 1
+            socket.playback_reports = 80
+            receive(socket, 'close', 0, 888, 0)
+        assert 'event=play_result attempt=2 elapsed_ms=715 status=404' in caplog.text
+        assert 'sensitive' not in caplog.text
+        assert 'event=close' not in caplog.text
+
+    def test_clock_probe_and_position_compatibility(self, client):
+        import app
+
+        socket = Mock()
+        socket.db.server_ms.return_value = 1800000000123
+        app.MusicNamespace.on_sample_clock(socket, 42.5)
+        socket.emit.assert_called_once_with('clock_sample', 42.5, 1800000000123)
+        message = 'pp|spotify|spotify:track:example|14'
+        expected = dict(src='spotify', trackid='spotify:track:example', pos=14)
+        assert app._position_event(message) == expected
+        assert app._position_event(message + '|14901|1800000000123') == dict(
+            expected, pos_ms=14901, server_ms=1800000000123)
 
     @pytest.mark.parametrize('error', [
         SpotifyOauthError('rejected', error='invalid_grant'),

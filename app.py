@@ -180,7 +180,10 @@ def _handle_volume_websocket():
 
 def __setup_bundles():
     for name, conf in CONF.get('BUNDLES', {}).items():
-        files = conf['files']
+        files = list(conf['files'])
+        # Older installations override the entire bundle in local_config.yaml.
+        if name == 'js' and 'app.js' in files and 'spotify-browser.js' not in files:
+            files.insert(files.index('app.js'), 'spotify-browser.js')
         if 'prefix' in conf:
             files = [os.path.join(conf['prefix'], f) for f in files]
         bundle = Bundle(*files, **conf.get('kwargs', {}))
@@ -336,6 +339,27 @@ class WebSocketManager(object):
         pass
 
 
+def _position_event(message):
+    # Workers predating millisecond timing send just the first four fields.
+    _, src, track, pos, *clock = message.split('|')
+    payload = dict(src=src, trackid=track, pos=int(pos))
+    if len(clock) == 2:
+        payload.update(pos_ms=int(clock[0]), server_ms=int(clock[1]))
+    return payload
+
+
+# Opt-in playback diagnostics. Never log client text, identifiers or API payloads.
+_PLAYBACK_EVENTS = frozenset({
+    'listen', 'connect', 'connect_timeout', 'connect_failed', 'load_failed', 'close',
+    'ready_first', 'ready_same', 'ready_changed', 'ready_invalid', 'not_ready',
+    'initialization_error', 'authentication_error', 'account_error', 'playback_error',
+    'autoplay_failed', 'state_playing', 'state_paused', 'state_other',
+    'play', 'play_result', 'play_timeout', 'play_network_error', 'retry', 'replace', 'exhausted',
+    'no_active_device', 'device_not_found', 'other_404',
+    'device_missing', 'device_inactive', 'device_active', 'device_restricted', 'device_check_failed',
+})
+
+
 class MusicNamespace(WebSocketManager):
     def __init__(self, email, penalty, nest_id="main"):
         super(MusicNamespace, self).__init__()
@@ -343,6 +367,8 @@ class MusicNamespace(WebSocketManager):
         self.email = email
         self.penalty = penalty
         self.nest_id = nest_id
+        self.playback_reports = 0
+        self.playback_trace = secrets.token_hex(4)
         # Create a per-nest DB instance
         self.db = DB(init_history_to_redis=False, nest_id=nest_id)
         # Join nest on connect
@@ -452,10 +478,9 @@ class MusicNamespace(WebSocketManager):
                 self.on_fetch_now_playing()
                 self.on_fetch_playlist()
             elif msg.startswith('pp|'):
-                #self.log('sending position update to {0}'.format(self.email))
-                _, src, track, pos = msg.split('|', 3)
-#                logger.debug(session['spotify_token'])
-                self.emit('player_position', src, track, int(pos))
+                sample = _position_event(msg)
+                self.emit('player_position', sample.pop('src'), sample.pop('trackid'),
+                          sample.pop('pos'), sample)
             elif msg.startswith('v|'):
                 _, vol = msg.split('|', 1)
                 self.emit('volume', vol)
@@ -544,6 +569,22 @@ class MusicNamespace(WebSocketManager):
     def on_fetch_now_playing(self):
         self.emit('now_playing_update', self.db.get_now_playing())
 
+    def on_sample_clock(self, sent):
+        if isinstance(sent, (int, float)):
+            self.emit('clock_sample', sent, self.db.server_ms())
+
+    def on_browser_playback(self, event=None, attempt=None, elapsed_ms=None, status=None, *extra):
+        # Bound both volume per authenticated socket and the values reaching logs.
+        if (self.playback_reports >= 80 or extra
+                or type(event) is not str or event not in _PLAYBACK_EVENTS
+                or type(attempt) is not int or not 0 <= attempt <= 6
+                or type(elapsed_ms) is not int or not 0 <= elapsed_ms <= 86400000
+                or type(status) is not int or (status != 0 and not 100 <= status <= 599)):
+            return
+        self.playback_reports += 1
+        logger.info('browser_playback trace=%s event=%s attempt=%d elapsed_ms=%d status=%d',
+                    self.playback_trace, event, attempt, elapsed_ms, status)
+
     def on_fetch_search_token(self):
         logger.debug("fetch search token")
         # Check rate limit before providing token (prevents frontend from hammering API)
@@ -562,17 +603,21 @@ class MusicNamespace(WebSocketManager):
         self.emit('search_token_update', dict(token=access_token,
                                             time_left=int(expires_at - time.time())))
 
-    def on_fetch_auth_token(self):
+    def on_fetch_auth_token(self, browser=False):
         logger.debug("fetch auth token")
-        token = _cached_spotify_token(_spotify_oauth(self.email))
+        token = _cached_spotify_token(_spotify_oauth(self.email, browser=browser))
         if token:
             logger.debug("update")
             self.emit('auth_token_update', dict(token=token['access_token'],
+                                                browser=browser,
                                                 time_left=int(token['expires_at'] - time.time())))
         else:
             logger.debug("refresh")
             analytics.track(self.db._r, 'spotify_oauth_stale', self.email)
-            self.emit('auth_token_refresh', '/spotify_connect/authorize')
+            if browser:
+                self.emit('auth_token_refresh', '/spotify_connect/authorize', True)
+            else:
+                self.emit('auth_token_refresh', '/spotify_connect/authorize')
 
     def on_fetch_airhorns(self):
         self.emit('airhorns', self.db.get_horns())
@@ -869,14 +914,16 @@ else:
 logger.info('OAuth redirect URIs: %s, %s', REDIRECT_URI, SPOTIFY_REDIRECT_URI)
 
 SPOTIFY_CONNECT_SCOPE = "streaming user-read-currently-playing user-read-playback-state user-modify-playback-state"
+SPOTIFY_BROWSER_SCOPE = SPOTIFY_CONNECT_SCOPE + " user-read-email user-read-private"
 
 
-def _spotify_oauth(email):
+def _spotify_oauth(email, browser=False):
     cache = spotipy.cache_handler.CacheFileHandler(
         cache_path="%s/%s" % (CONF.OAUTH_CACHE_PATH, email))
     return spotipy.oauth2.SpotifyOAuth(
         CONF.SPOTIFY_CLIENT_ID, CONF.SPOTIFY_CLIENT_SECRET, SPOTIFY_REDIRECT_URI,
-        "prosecco:%s" % email, scope=SPOTIFY_CONNECT_SCOPE, cache_handler=cache,
+        "prosecco:%s" % email, scope=SPOTIFY_BROWSER_SCOPE if browser else SPOTIFY_CONNECT_SCOPE,
+        cache_handler=cache,
         requests_timeout=5)
 
 
@@ -1090,9 +1137,10 @@ def spotify_authorize():
     if not email:
         return redirect('/login/')
     session['spotify_nest'] = request.args.get('nest', 'main')[:80]
-    session['spotify_sync'] = request.args.get('sync') == '1'
+    mode = request.args.get('sync')
+    session['spotify_sync'] = mode if mode in ('1', 'browser') else None
     analytics.track(d._r, 'spotify_oauth_reconnect', email)
-    auth = _spotify_oauth(email)
+    auth = _spotify_oauth(email, browser=mode == 'browser')
     if request.args.get('force') == '1':
         try:
             os.remove(auth.cache_handler.cache_path)
@@ -1119,7 +1167,7 @@ def spotify_callback():
         os.makedirs(CONF.OAUTH_CACHE_PATH)
     except Exception:
         pass
-    auth = _spotify_oauth(email)
+    auth = _spotify_oauth(email, browser=sync == 'browser')
     try:
         # A fresh authorization code must replace even a revoked cached grant.
         auth.get_access_token(code, check_cache=False, as_dict=False)
@@ -1129,6 +1177,7 @@ def spotify_callback():
     analytics.track(d._r, 'spotify_oauth_refresh', email)
     if sync:
         session['resume_audio'] = nest
+        session['resume_browser'] = sync == 'browser'
     return redirect('/spotify_connect/')
 
 USEFUL_PROPS = ('artist', 'big_img', 'id', 'img', 'src', 'title', 'trackid', 'user',)
@@ -1164,10 +1213,17 @@ def queue_specific(id):
     return jsonify({k: x.get(k, '') for k in USEFUL_PROPS + ('starttime', 'endtime', 'jam', 'comments', 'paused', 'pos')})
 
 
+def _resume_audio(nest_id):
+    browser = session.pop('resume_browser', False)
+    if session.pop('resume_audio', None) != nest_id:
+        return False
+    return 'browser' if browser else True
+
+
 @app.route('/')
 def main():
     return render_template('main.html',
-                           resume_audio=session.pop('resume_audio', None) == 'main',
+                           resume_audio=_resume_audio('main'),
                            nest_id='main', nest_code='main',
                            nest_name='Home Nest', is_main_nest=True)
 
@@ -1182,7 +1238,7 @@ def nest_page(code):
         return 'Nest not found', 404
     nest_id = nest.get('nest_id', code)
     return render_template('main.html',
-                           resume_audio=session.pop('resume_audio', None) == nest_id,
+                           resume_audio=_resume_audio(nest_id),
                            nest_id=nest_id,
                            nest_code=code,
                            nest_name=nest.get('name', ''),
@@ -1882,7 +1938,7 @@ API_QUEUE_PROPS = ('id', 'title', 'artist', 'trackid', 'src', 'user', 'img', 'bi
 
 API_PLAYING_PROPS = ('id', 'title', 'artist', 'trackid', 'src', 'user', 'img', 'big_img',
                      'duration', 'vote', 'jam', 'comments', 'starttime', 'endtime',
-                     'paused', 'pos', 'type')
+                     'paused', 'pos', 'type', 'pos_ms', 'duration_ms', 'server_ms')
 
 
 def _pick(obj, keys):
@@ -2087,8 +2143,7 @@ def api_events():
                     q_payload = json.dumps(_serialize_queue())
                     yield 'event: queue_update\ndata: %s\n\n' % q_payload
                 elif data.startswith('pp|'):
-                    _, src, track, pos = data.split('|', 3)
-                    payload = json.dumps({'src': src, 'trackid': track, 'pos': int(pos)})
+                    payload = json.dumps(_position_event(data))
                     yield 'event: player_position\ndata: %s\n\n' % payload
                 elif data.startswith('v|'):
                     _, vol = data.split('|', 1)

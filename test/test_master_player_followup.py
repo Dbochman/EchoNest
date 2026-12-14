@@ -83,6 +83,80 @@ def test_master_player_short_track_uses_explicit_cleanup(db, monkeypatch):
     assert calls == [("complete", "1"), ("clear", None)]
 
 
+@pytest.fixture
+def timed_track(db, fake_redis, monkeypatch):
+    db.nest_id = 'clock-test'
+    clock = [1_800_000_000_000]
+    monkeypatch.setattr(db, '_millis', lambda sample: clock[0])
+    db.set_song_in_queue('1', dict(id='1', trackid='spotify:track:test', src='spotify',
+                                   user='the@echonest.com', duration=6, duration_ms=6573))
+    fake_redis.zadd(db._key('MISC|priority-queue'), {'1': 10})
+    return clock
+
+
+def test_position_freezes_and_resumes_at_exact_millisecond(db, timed_track):
+    db.pop_next()
+    timed_track[0] += 2345
+    playing = db.get_now_playing()
+    assert playing['pos'] == 2
+    assert playing['pos_ms'] == 2345
+    assert playing['duration_ms'] == 6573
+    assert playing['server_ms'] == timed_track[0]
+    db.pause('user')
+    timed_track[0] += 100
+    db.pause('user')
+    timed_track[0] += 35017
+    assert db.get_now_playing()['pos_ms'] == 2345
+    db.unpause('user')
+    db.unpause('user')
+    timed_track[0] += 126
+    assert db.get_now_playing()['pos_ms'] == 2471
+
+
+def test_upgrade_preserves_legacy_pause_after_deadline_expired(db, fake_redis, timed_track):
+    from datetime import datetime, timedelta
+    from db import pickle_dump_b64
+
+    db.pop_next()
+    start = datetime.fromisoformat(fake_redis.get(db._key("MISC|started-on")))
+    fake_redis.set(db._key("MISC|player-now"), pickle_dump_b64(start + timedelta(seconds=2)))
+    fake_redis.set(db._key("MISC|paused"), 1)
+    fake_redis.delete(db._key("MISC|current-done"))
+    timed_track[0] += 90000
+    db._upgrade_paused_clock()
+    assert db.get_now_playing()["paused"]
+    timed_track[0] += 12345
+    db._upgrade_paused_clock()
+    assert db.get_now_playing()["pos_ms"] == 2000
+    db.unpause("user")
+    timed_track[0] += 567
+    assert db.get_now_playing()["pos_ms"] == 2567
+
+
+def test_player_measures_elapsed_time_instead_of_counting_ticks(db, timed_track, monkeypatch):
+    import db as db_module
+
+    messages = []
+    monkeypatch.setattr(db, '_msg', messages.append)
+    monkeypatch.setattr(db, 'ensure_queue_depth', lambda: None)
+    monkeypatch.setattr(db, '_peek_next_fill_song', lambda: None)
+    monkeypatch.setattr(db, '_complete_song', lambda song: (_ for _ in ()).throw(EndLoop()))
+    sleeps = []
+
+    def delayed_sleep(seconds):
+        sleeps.append(seconds)
+        timed_track[0] += round(seconds * 1000) + (237 if len(sleeps) == 1 else 0)
+
+    monkeypatch.setattr(db_module.time, 'sleep', delayed_sleep)
+    with pytest.raises(EndLoop):
+        db.master_player()
+    positions = [message.split('|')[3:] for message in messages if message.startswith('pp|')]
+    assert positions[1] == ['1', '1237', '1800000001237']
+    assert len(positions) == 7
+    assert sleeps[-1] == pytest.approx(0.336)
+    assert timed_track[0] == 1_800_000_006_573
+
+
 def test_master_player_stale_song_cleanup_runs_before_advancing(db, monkeypatch):
     monkeypatch.setattr(db, "get_now_playing", lambda: {"id": "1", "trackid": "spotify:track:abc", "src": "spotify"})
 

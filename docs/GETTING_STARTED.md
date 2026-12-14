@@ -14,11 +14,13 @@ EchoNest is a shared music queue for your office, party, or listening group. Eve
 
 ## Listening with Spotify (optional)
 
-Spotify playback requires Premium and access to EchoNest's Spotify integration. Start a song on the Spotify device you want to use, then select **Sync Audio** on the EchoNest tab. If you already connected Spotify, EchoNest can start syncing right away.
+Spotify playback requires Premium and access to EchoNest's Spotify integration. Choose **Listen here** to join the Nest at its current position in this browser. You can start with Spotify closed. A paused Nest waits for the room to resume.
 
-![Spotify connection prompt with Connect Spotify and Keep browsing options.](images/optional-spotify.jpg)
+To listen together, join the same Nest and connect a separate Spotify Premium account for each listener. [Spotify allows one playback device per account](https://support.spotify.com/us/article/supported-devices-for-spotify/), so sharing an account can move playback from one listener to another.
 
-Choose **Connect Spotify** to authorize playback, or **Keep browsing** to return to the queue. If Spotify declines the connection, choose **Back to queue**. You can try again later. Spotify plays on your active device while this browser tab controls sync. Select **Disconnect Audio** to stop syncing.
+Choose **Connect Spotify** if prompted. The browser player needs additional Spotify permissions, so you may need to authorize it once even if you previously linked a device. If your browser blocks autoplay, click **Enable browser audio**.
+
+To listen on a phone or speaker instead, start music on that Spotify device and choose **Sync another device**. Choose **Keep browsing** or **Back to queue** to participate without sound. **Disconnect audio** stops syncing this tab.
 
 ## The EchoNest (Main Queue)
 
@@ -115,7 +117,8 @@ The **Other** tab has additional controls:
 
 | Button | What it does |
 |--------|-------------|
-| **Sync Audio** | Syncs playback to the queue. Spotify tracks play on your active Spotify device. |
+| **Listen here** | Joins playback in this browser. |
+| **Sync another device** | Uses the active Spotify device. |
 | **Reconnect Spotify** | Re-links your Spotify account (useful if playback stops working). |
 | **Change Colors** | Cycles through nine color themes. |
 | **Hide Shame** | Replaces everyone's profile pictures (including yours) with anonymous avatars. |
@@ -127,7 +130,7 @@ The **Other** tab has additional controls:
 ## Troubleshooting
 
 **Songs aren't playing automatically.**
-For Spotify, start a song in the Spotify app on your preferred device, then click **Sync Audio**. If your link has expired, use **Other** → **Reconnect Spotify**. Access to Spotify playback may be limited even if you have Premium. You can still participate in the queue.
+Choose **Listen here** in a browser that supports protected media. Check for **Enable browser audio**. If you prefer to use the Spotify app, start music there and choose **Sync another device**. Spotify may limit access even if you have Premium.
 
 **The queue is paused and there is no audio.**
 Unpause Playback Once something is in the queue, Bender will start auto-filling with related tracks to keep the music going.
@@ -136,4 +139,4 @@ Unpause Playback Once something is in the queue, Bender will start auto-filling 
 Hard-refresh your browser (Cmd+Shift+R on Mac, Ctrl+Shift+R on Windows). This clears cached scripts and re-establishes the WebSocket connection.
 
 **Playback is out of sync.**
-Click **Sync Audio** on the EchoNest tab to re-sync your player with the server.
+If playback stays out of sync, choose **Disconnect audio** and then **Listen here** to rejoin at the Nest's current position.

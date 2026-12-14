@@ -74,10 +74,13 @@
                 </div>
 
                 {% macro playback_controls(button_id) %}
-                    <a href="#" id="{{ button_id }}" class="left-button sync-audio-btn">sync audio</a>
+                    <button type="button" id="{{ button_id }}" class="left-button sync-audio-btn">Listen here</button>
+                    <button type="button" class="audio-device">Sync another device</button>
+                    <button type="button" class="audio-enable" hidden>Enable browser audio</button>
+                    <p class="browser-status" role="status"></p>
                     <div class="audio-options" hidden>
                         <p class="audio-status" role="status"></p>
-                        <a href="{{ url_for('spotify_authorize', nest=nest_id, sync=1) }}" class="spotify-link">Connect Spotify</a>
+                        <a href="{{ url_for('spotify_authorize', nest=nest_id, sync=1) }}" data-browser-url="{{ url_for('spotify_authorize', nest=nest_id, sync='browser') }}" class="spotify-link">Connect Spotify</a>
                         <button type="button" class="audio-dismiss">Keep browsing</button>
                     </div>
                 {% endmacro %}

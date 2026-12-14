@@ -22,13 +22,13 @@ EchoNest is a **shared queue, individual playback** system:
 
 1. Everyone in a Nest can add songs, vote, comment, and jam without linking Spotify.
 2. Listeners with Spotify access can optionally sync their own Premium account.
-3. Spotify audio plays on each listener's active Spotify device.
+3. Each listener can use the browser as a Spotify Connect device or sync an existing device.
 
 ## Getting Started (Users)
 
 1. Open [echone.st](https://echone.st) or a friend's Nest link and click **Sign in with Google**.
 2. Choose **Add a song** to search, or vote and comment on the queue.
-3. To listen on Spotify, start a song in Spotify and choose **Sync Audio** in EchoNest. If prompted, choose **Connect Spotify** or **Keep browsing**.
+3. Choose **Listen here** to join the current song in this browser. Spotify Premium and app access are required. Choose **Sync another device** to use an already active Spotify device.
 
 For the full walkthrough (Bender auto-fill, preview tracks, Nests, airhorns, and more), see the **[Getting Started guide](docs/GETTING_STARTED.md)**.
 
@@ -112,7 +112,16 @@ make test-nests
 
 # Full suite
 make test-all
+
+# Browser playback with simulated Spotify responses
+node --test test/spotify-browser.test.js
 ```
+
+### Diagnosing browser playback
+
+While signed in, open the Nest with `?playback_debug=1` and try **Listen here → Disconnect audio → Listen here**. Remove the query parameter and reload to turn diagnostics off.
+
+Filter the web service logs for `browser_playback`. A random per-connection trace groups SDK events, attempts, elapsed milliseconds and HTTP status codes. A 404 triggers one read-only device check per SDK registration. The browser reports whether its device is listed and active. Device IDs, account details, tracks, tokens and raw error messages stay out of these events. A successful `play_result` means Spotify accepted the request. Look for `state_playing` to confirm the SDK reported playback of the selected track.
 
 ## API Endpoints
 

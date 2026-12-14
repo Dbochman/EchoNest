@@ -27,6 +27,7 @@ BUNDLES:
             - underscore.js
             - bootstrap.js
             - backbone.js
+            - spotify-browser.js
             - app.js
             - sc.js
     css:

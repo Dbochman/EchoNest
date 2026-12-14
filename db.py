@@ -951,6 +951,42 @@ class DB(object):
         return (now - then).total_seconds()
 
 
+    def _upgrade_paused_clock(self):
+        """Carry a paused room across the switch from ticks to Redis timestamps."""
+        paused = self._key('MISC|paused')
+        playing = self._key('MISC|now-playing')
+        started = self._key('MISC|started-on')
+        deadline = self._key('MISC|current-done')
+
+        def upgrade(pipe):
+            if pipe.get(paused) != '1':
+                pipe.multi()
+                return
+            now_ms = self.server_ms()
+            song_id = pipe.get(playing)
+            remaining = None
+            if song_id:
+                seconds, millis = pipe.hmget(self._key('QUEUE|' + song_id), 'duration', 'duration_ms')
+                duration = int(millis or float(seconds or 0) * 1000)
+                # The old deadline could expire while the virtual clock was frozen.
+                clock = pipe.get(self._key('MISC|player-now'))
+                start = pipe.get(started)
+                elapsed = 0
+                if start and clock:
+                    elapsed = (pickle_load_b64(clock) - datetime.datetime.fromisoformat(start)).total_seconds()
+                if duration:
+                    remaining = max(1, duration - max(0, round(elapsed * 1000)))
+            pipe.multi()
+            pipe.set(paused, now_ms)
+            if remaining is not None:
+                end = datetime.datetime.fromtimestamp((now_ms + remaining) / 1000)
+                ttl = max(7200, remaining // 1000 + 60)
+                pipe.setex(deadline, ttl, pickle_dump_b64(end))
+                pipe.expire(playing, ttl)
+                pipe.expire(started, ttl)
+
+        self._r.transaction(upgrade, paused, playing, deadline)
+
     def master_player(self):
         id = str(uuid.uuid4())
         n = self._r.setnx(self._key('MISC|master-player'), id)
@@ -958,15 +994,14 @@ class DB(object):
             time.sleep(5)
             n = self._r.setnx(self._key('MISC|master-player'), id)
         self._r.expire(self._key('MISC|master-player'), 5)
+        self._upgrade_paused_clock()
         #I'm the player.
         logger.info('Grabbing player')
         while True:
 
             song = self.get_now_playing()
             finish_on = self._r.get(self._key('MISC|current-done'))
-            if finish_on and pickle_load_b64(finish_on) > self.player_now():
-                done = pickle_load_b64(finish_on)
-            else:
+            if not finish_on or pickle_load_b64(finish_on) <= self.player_now():
                 if song and song.get('id'):
                     self._complete_song(song)
                     self._clear_now_playing_state()
@@ -1002,9 +1037,6 @@ class DB(object):
                     self._complete_song(song)
                     self._clear_now_playing_state()
                     continue
-                done = self.player_now() + \
-                    datetime.timedelta(seconds=song['duration'],
-                                       milliseconds=1000)
 
             # Top up queue so there's always something on deck
             try:
@@ -1019,59 +1051,70 @@ class DB(object):
                 pass
             self._msg('playlist_update')
 
-            track_id = song['trackid']
-            expire_on = int((done - self.player_now()).total_seconds())
-
-            self._r.setex(self._key('MISC|current-done'),
-                          expire_on,
-                          pickle_dump_b64(done))
-            self._r.set(self._key('MISC|started-on'),
-                          self.player_now().isoformat())
-            while self.player_now() < done:
-                paused = self._r.get(self._key('MISC|paused'))
-                if paused:
-                    logger.info("paused at %s", self.player_now())
-                    while paused:
-                        time.sleep(1)
-                        self._r.expire(self._key('MISC|master-player'), 10)
-                        paused = self._r.get(self._key('MISC|paused'))
-                    # Recalculate done: player_now didn't advance while paused,
-                    # so the remaining time is still correct, but we need to
-                    # refresh the MISC|current-done TTL since real time passed.
-                    remaining = int((done - self.player_now()).total_seconds())
-                    done = self.player_now() + datetime.timedelta(seconds=remaining, milliseconds=500)
-                    expire_on = max(remaining, 1)
-                    self._r.setex(self._key('MISC|current-done'), expire_on, pickle_dump_b64(done))
-                    logger.info("unpaused, %d seconds remaining", remaining)
+            renew_at = 0
+            while True:
+                timing = self._position(song)
+                if timing is None:
+                    break
                 self._r.expire(self._key('MISC|master-player'), 5)
                 if self._r.get(self._key('MISC|force-jump')):
                     self._r.delete(self._key('MISC|force-jump'))
                     break
-                self._add_now(1)
-                time.sleep(1)
-                remaining = int((done-self.player_now()).total_seconds())
-                self._msg('pp|{0}|{1}|{2}'.format(song['src'], track_id, song['duration'] - remaining))
+                if timing['paused']:
+                    # A long pause must not expire the song or its deadline.
+                    if timing['server_ms'] >= renew_at:
+                        ttl = max(2 * 60 * 60, song['duration'] + 60)
+                        with self._r.pipeline() as pipe:
+                            for key in ('now-playing', 'started-on', 'current-done'):
+                                pipe.expire(self._key('MISC|' + key), ttl)
+                            pipe.execute()
+                        renew_at = timing['server_ms'] + 60000
+                    time.sleep(1)
+                    continue
+                left_ms = timing['duration_ms'] - timing['pos_ms']
+                if left_ms <= 0:
+                    break
+                self._msg('pp|{}|{}|{}|{}|{}'.format(
+                    song['src'], song['trackid'], timing['pos'],
+                    timing['pos_ms'], timing['server_ms']))
+                time.sleep(min(1, left_ms / 1000))
             self._complete_song(song)
             self._clear_now_playing_state()
+            self._msg('now_playing_update')
+
+    @staticmethod
+    def _millis(redis_time):
+        seconds, micros = redis_time
+        return seconds * 1000 + micros // 1000
+
+    def server_ms(self):
+        return self._millis(self._r.time())
 
     def player_now(self):
-        t = self._r.get(self._key('MISC|player-now'))
-        if t:
-            try:
-#                logger.debug("player-now %s" % pickle_load_b64(t))
-                return pickle_load_b64(t)
-            except Exception:
-                logger.error("exception loading current player time: %s", traceback.format_exc())
-                logger.debug("at time (not from redis): %s " % _now())
-                return _now()
-        else:
-            logger.debug("now (not from redis): %s" % _now())
-            return _now()
+        paused = int(self._r.get(self._key('MISC|paused')) or 0)
+        return datetime.datetime.fromtimestamp((paused if paused > 1 else self.server_ms()) / 1000)
 
-    def _add_now(self, seconds):
-        new_t = self.player_now() + datetime.timedelta(seconds=seconds)
-#        logger.debug("updating time %s", new_t)
-        self._r.setex(self._key('MISC|player-now'), 12*3600, pickle_dump_b64(new_t))
+    @staticmethod
+    def _duration_ms(song):
+        return int(song.get('duration_ms') or int(song['duration']) * 1000)
+
+    def _position(self, song):
+        """Sample the shared Redis clock and playback state in one round trip."""
+        with self._r.pipeline() as pipe:
+            pipe.get(self._key('MISC|current-done'))
+            pipe.get(self._key('MISC|paused'))
+            pipe.time()
+            raw_done, paused, sample = pipe.execute()
+        if not raw_done:
+            return None
+        server_ms = self._millis(sample)
+        duration_ms = self._duration_ms(song)
+        end_ms = round(pickle_load_b64(raw_done).timestamp() * 1000)
+        # Old workers used 1 as a boolean pause flag.
+        at_ms = int(paused) if int(paused or 0) > 1 else server_ms
+        pos_ms = max(0, min(duration_ms, duration_ms - (end_ms - at_ms)))
+        return dict(pos=pos_ms // 1000, pos_ms=pos_ms, server_ms=server_ms,
+                    duration_ms=duration_ms, paused=bool(paused))
 
     def _song_keywords(self, title):
         return set(x for x in title.lower().split()
@@ -1342,6 +1385,7 @@ class DB(object):
                     title=response['name'],
                     artist=", ".join([a['name'] for a in response.get('artists', [])]),
                     duration=int(response.get('duration_ms', 0)) // 1000,
+                    duration_ms=int(response.get('duration_ms', 0)),
                     big_img=big_img,
                     auto=not scrobble,
                     img=img)
@@ -1412,6 +1456,7 @@ class DB(object):
             show_name=show_name,
             publisher=response.get('show', {}).get('publisher', '') if response.get('show') else '',
             duration=int(response.get('duration_ms', 0)) // 1000,
+            duration_ms=int(response.get('duration_ms', 0)),
             big_img=big_img,
             img=img,
             type='episode',
@@ -1732,7 +1777,22 @@ class DB(object):
                 logger.warning("Skipping song %s with missing data (keys: %s)", song, list(data.keys()))
                 continue
 
-            self._r.setex(self._key('MISC|now-playing'), 2*60*60, song)
+            # Set the deadline before announcing the track. Queue prefetch and
+            # scheduling delays must count as elapsed playback, even on join.
+            paused_key = self._key('MISC|paused')
+
+            def begin_track(pipe):
+                paused = int(pipe.get(paused_key) or 0)
+                start_ms = paused if paused > 1 else self.server_ms()
+                start = datetime.datetime.fromtimestamp(start_ms / 1000)
+                done = datetime.datetime.fromtimestamp((start_ms + self._duration_ms(data)) / 1000)
+                ttl = max(2 * 60 * 60, data['duration'] + 60)
+                pipe.multi()
+                pipe.setex(self._key('MISC|now-playing'), ttl, song)
+                pipe.setex(self._key('MISC|current-done'), ttl, pickle_dump_b64(done))
+                pipe.setex(self._key('MISC|started-on'), ttl, start.isoformat())
+
+            self._r.transaction(begin_track, paused_key)
             self._msg('now_playing_update')
             if self.nest_id == "main":
                 slack.notify_now_playing(data)
@@ -1765,18 +1825,14 @@ class DB(object):
                 self._clear_now_playing_state()
                 rv = {}
             else:
-                p_endtime = self._r.get(self._key('MISC|current-done'))
                 rv['starttime'] = self._r.get(self._key('MISC|started-on'))
                 rv['endtime'] = self.song_end_time(use_estimate=True)
+                sample = self._position(rv)
+                if sample is not None:
+                    rv.update(sample)
+                    return rv
                 rv['pos'] = 0
-                if p_endtime:
-                    remaining = (pickle_load_b64(p_endtime) - self.player_now()).total_seconds()
-                    rv['pos'] = int(max(0,rv['duration'] - remaining))
-
-        paused = self._r.get(self._key('MISC|paused'))
-        rv['paused'] = False
-        if paused:
-            rv['paused'] = True
+        rv['paused'] = bool(self._r.get(self._key('MISC|paused')))
         return rv
 
     def get_last_played(self):
@@ -1884,14 +1940,27 @@ class DB(object):
 
     def pause(self, email):
         self._check_nest_active()
-        self._r.set(self._key('MISC|paused'), 1)
+        self._r.set(self._key('MISC|paused'), self.server_ms(), nx=True)
         self._msg('now_playing_update')
         if self.nest_id == "main":
             slack.notify_pause(email)
 
     def unpause(self, email):
         self._check_nest_active()
-        self._r.delete(self._key('MISC|paused'))
+        paused_key = self._key('MISC|paused')
+        end_key = self._key('MISC|current-done')
+        # A concurrent resume or track change must not shift the deadline twice.
+        def resume(pipe):
+            paused = int(pipe.get(paused_key) or 0)
+            current = pipe.get(end_key)
+            elapsed = max(0, self.server_ms() - paused)
+            pipe.multi()
+            if paused > 1 and current:
+                done = datetime.datetime.fromtimestamp(pickle_load_b64(current).timestamp() + elapsed / 1000)
+                pipe.set(end_key, pickle_dump_b64(done), keepttl=True)
+            pipe.delete(paused_key)
+
+        self._r.transaction(resume, paused_key, end_key)
         # If the song timer expired while paused, clear stale now-playing
         # so the player loop advances to the next track immediately.
         now_playing_id = self._r.get(self._key('MISC|now-playing'))
