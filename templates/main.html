@@ -5,6 +5,7 @@
     window.NEST_CODE = "{{ nest_code }}";
     window.NEST_NAME = "{{ nest_name }}";
     window.IS_MAIN_NEST = {{ is_main_nest|tojson }};
+    window.RESUME_AUDIO = {{ resume_audio|tojson }};
 </script>
 <div id="page-container">
     <div id="body">
@@ -72,10 +73,18 @@
                     </div>
                 </div>
 
+                {% macro playback_controls(button_id) %}
+                    <a href="#" id="{{ button_id }}" class="left-button sync-audio-btn">sync audio</a>
+                    <div class="audio-options" hidden>
+                        <p class="audio-status" role="status"></p>
+                        <a href="{{ url_for('spotify_authorize', nest=nest_id, sync=1) }}" class="spotify-link">Connect Spotify</a>
+                        <button type="button" class="audio-dismiss">Keep browsing</button>
+                    </div>
+                {% endmacro %}
                 <div id="other-tab">
                     <a href="javascript:void(0);" id="unpause-btn" class="left-button" style="display:none;">unpause everything</a>
-                    <a href="javascript:void(0);" id="make-player" class="left-button">sync audio</a>
-                    <a href="/spotify_connect/authorize?force=1" id="connect-spotify" class="left-button">reconnect spotify</a>
+                    {{ playback_controls('make-player') }}
+                    <a href="{{ url_for('spotify_authorize', nest=nest_id) }}" id="connect-spotify" class="left-button">reconnect spotify</a>
                     <a href="javascript:void(0);" id="change-color" class="left-button">change
                         colors</a>
                     <a href="javascript:void(0);" id="feel-shame" class="left-button">hide shame</a>
@@ -88,7 +97,11 @@
                     <a href="https://join.slack.com/t/echonestlounge/shared_invite/zt-3qfkdab1s-ML1VP_YQDYk1LkHH1fy9UA" target="_blank" class="left-button">join the lounge (slack)</a>
                 </div>
                 <div id="echonest-tab" class="visible">
-                    <a href="javascript:void(0);" id="sync-audio-btn" class="left-button sync-audio-btn">sync audio</a>
+                    <div class="queue-invite">
+                        <button type="button" id="find-song">Add a song</button>
+                        <p>Add songs, vote, and comment without Spotify.</p>
+                    </div>
+                    {{ playback_controls('sync-audio-btn') }}
                     {% if is_main_nest %}
                     <a href="javascript:void(0);" id="nest-build" class="left-button">build a nest</a>
                     <a href="javascript:void(0);" id="nest-join-btn" class="left-button">join a nest</a>
@@ -102,14 +115,14 @@
                         <span class="nest-name">This is the <strong>EchoNest</strong></span>
                     </div>
                     <div class="nest-listener-bar">
-                        <span class="nest-listener-count"><span id="nest-listener-num">--</span> listening<span id="nest-across"> across <span id="nest-active-count">--</span> nests</span></span>
+                        <span class="nest-listener-count"><span id="nest-listener-num">--</span> online<span id="nest-across"> across <span id="nest-active-count">--</span> nests</span></span>
                     </div>
                     {% else %}
                     <div class="nest-info-section nest-name-section">
                         <span class="nest-name">This is the <strong>{{ nest_name }}</strong></span>
                     </div>
                     <div class="nest-listener-bar">
-                        <span class="nest-listener-count"><span id="nest-listener-num">--</span> listening</span>
+                        <span class="nest-listener-count"><span id="nest-listener-num">--</span> online</span>
                     </div>
                     {% endif %}
                 </div>

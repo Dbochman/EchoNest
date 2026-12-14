@@ -20,17 +20,15 @@ A collaborative music queue system for offices and parties. Users can search for
 
 EchoNest is a **shared queue, individual playback** system:
 
-1. Everyone sees the same queue and can add songs, vote, and jam
-2. Each user connects their own Spotify Premium account
-3. Users play along on their own devices - EchoNest is the DJ, not the speaker
+1. Everyone in a Nest can add songs, vote, comment, and jam without linking Spotify.
+2. Listeners with Spotify access can optionally sync their own Premium account.
+3. Spotify audio plays on each listener's active Spotify device.
 
 ## Getting Started (Users)
 
-1. Open [echone.st](https://echone.st) and click **Sign in with Google**.
-2. After signing in, you'll be prompted to **Connect Spotify** -- click the green button to link your account.
-   - Spotify Premium is required for playback.
-   - Make sure the Spotify app is open on your device before connecting.
-3. That's it -- you're in the queue. Add songs, vote, and listen together.
+1. Open [echone.st](https://echone.st) or a friend's Nest link and click **Sign in with Google**.
+2. Choose **Add a song** to search, or vote and comment on the queue.
+3. To listen on Spotify, start a song in Spotify and choose **Sync Audio** in EchoNest. If prompted, choose **Connect Spotify** or **Keep browsing**.
 
 For the full walkthrough (Bender auto-fill, preview tracks, Nests, airhorns, and more), see the **[Getting Started guide](docs/GETTING_STARTED.md)**.
 

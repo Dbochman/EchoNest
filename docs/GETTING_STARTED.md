@@ -8,14 +8,21 @@ EchoNest is a shared music queue for your office, party, or listening group. Eve
 
 1. Open the EchoNest link your host shared with you.
 2. Click **Sign in with Google**.
-3. After signing in, you'll be prompted to **Connect Spotify**. Click the green button to link your Spotify account.
-   - **Spotify Premium is required** for playback.
-   - Make sure the Spotify app is open on your device before connecting.
-   - You can click "Skip for now" to browse the queue without playback, and connect Spotify later from the **Other** tab.
+3. You'll go straight to your friend's Nest if it's still available, or to the main queue. Select **Add a song** to open Search. You can also vote, jam, and comment without linking a Spotify account.
+
+![The EchoNest tab offers Add a song and explains how to participate without Spotify.](images/add-a-song.jpg)
+
+## Listening with Spotify (optional)
+
+Spotify playback requires Premium and access to EchoNest's Spotify integration. Start a song on the Spotify device you want to use, then select **Sync Audio** on the EchoNest tab. If you already connected Spotify, EchoNest can start syncing right away.
+
+![Spotify connection prompt with Connect Spotify and Keep browsing options.](images/optional-spotify.jpg)
+
+Choose **Connect Spotify** to authorize playback, or **Keep browsing** to return to the queue. If Spotify declines the connection, choose **Back to queue**. You can try again later. Spotify plays on your active device while this browser tab controls sync. Select **Disconnect Audio** to stop syncing.
 
 ## The EchoNest (Main Queue)
 
-When you log in you land in the main queue -- "The EchoNest." This is the shared queue everyone sees by default. What makes it special is history: years of play logs from past sessions are stored on the server, and Bender draws on them.
+The main queue is called "The EchoNest." Bender draws on years of play logs from past sessions stored on the server.
 
 The Throwback strategy (30% of auto-fills in the main queue) pulls songs that were played on the same day of the week from past sessions. If it's Wednesday, you get songs people queued on previous Wednesdays. They show up credited to whoever originally added them, with "(throwback)" next to their name -- so you'll see familiar faces resurfacing old picks.
 
@@ -108,7 +115,7 @@ The **Other** tab has additional controls:
 
 | Button | What it does |
 |--------|-------------|
-| **Sync Audio** | Plays the current song through your browser in sync with everyone else. |
+| **Sync Audio** | Syncs playback to the queue. Spotify tracks play on your active Spotify device. |
 | **Reconnect Spotify** | Re-links your Spotify account (useful if playback stops working). |
 | **Change Colors** | Cycles through nine color themes. |
 | **Hide Shame** | Replaces everyone's profile pictures (including yours) with anonymous avatars. |
@@ -120,7 +127,7 @@ The **Other** tab has additional controls:
 ## Troubleshooting
 
 **Songs aren't playing automatically.**
-Make sure you've connected Spotify (check the **Other** tab for "Reconnect Spotify"). Spotify Premium is required. The Spotify app must be open and music must be already playing on your device.
+For Spotify, start a song in the Spotify app on your preferred device, then click **Sync Audio**. If your link has expired, use **Other** → **Reconnect Spotify**. Access to Spotify playback may be limited even if you have Premium. You can still participate in the queue.
 
 **The queue is paused and there is no audio.**
 Unpause Playback Once something is in the queue, Bender will start auto-filling with related tracks to keep the music going.

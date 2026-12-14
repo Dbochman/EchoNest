@@ -492,6 +492,41 @@ background-position: center center;
    --------------------------------------------------------------------------- */
 
 /* EchoNest tab styles */
+.queue-invite, .audio-options {
+    clear: both;
+    padding: 16px 20px;
+    text-align: center;
+}
+.queue-invite p, .audio-options p {
+    color: #ccc;
+    margin: 10px 0 0;
+    font-size: 14px;
+}
+#find-song, .audio-options .spotify-link {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 11px;
+    background: var(--accent-color);
+    color: #111;
+    border: 0;
+    border-radius: 6px;
+    font-size: 17px;
+    font-weight: 700;
+    cursor: pointer;
+}
+.audio-options .spotify-link { margin-top: 12px; }
+.audio-dismiss {
+    padding: 12px 8px 4px;
+    color: #eee;
+    background: transparent;
+    border: 0;
+    text-decoration: underline;
+}
+.audio-options[hidden], .sync-audio-btn[hidden], .spotify-link[hidden], #connect-spotify[hidden] {
+    display: none;
+}
+
 #echonest-tab .nest-info-section {
     display: flex;
     align-items: center;
