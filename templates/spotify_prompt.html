@@ -13,13 +13,6 @@
             }
             .prompt-container h1 { margin-bottom: 10px; }
             .prompt-container p.subtitle { color: #aaa; margin-bottom: 30px; }
-            .checklist {
-                text-align: left;
-                margin: 0 auto 30px;
-                max-width: 320px;
-                color: #ccc;
-                line-height: 2;
-            }
             .btn-spotify {
                 display: block;
                 width: 100%;
@@ -34,7 +27,7 @@
             }
             .btn-spotify:hover { background: #1ed760; color: #fff; text-decoration: none; }
             .btn-skip {
-                color: #666;
+                color: #ccc;
                 font-size: 13px;
             }
             .btn-skip:hover { color: #aaa; }
@@ -42,25 +35,16 @@
     </head>
     <body>
         <div class="prompt-container">
-            <h1>You're in!</h1>
-            {% if connect_failed %}
-            <p class="subtitle" role="alert">Spotify connection failed. Try again or skip for now.</p>
-            {% else %}
-            <p class="subtitle">One more step to start listening.</p>
-            {% endif %}
-
-            <div class="checklist">
-                <div>&#10003; Signed in as <strong>{{ email }}</strong></div>
-                <div>&#9654; Connect your Spotify account next</div>
-            </div>
+            <h1>Spotify connection failed</h1>
+            <p class="subtitle" role="alert">You're still signed in to EchoNest. You can add songs, vote, and comment without Spotify.</p>
 
             <p style="color: #aaa; font-size: 13px; margin-bottom: 24px;">
-                Make sure Spotify is open on this device.<br>
-                Spotify Premium is required for playback.
+                Spotify playback requires Premium and access to this app.<br>
+                Start a song in Spotify before syncing.
             </p>
 
-            <a href="/spotify_connect/authorize" class="btn-spotify">Connect Spotify</a>
-            <a href="/" class="btn-skip">Skip for now</a>
+            <a href="{{ url_for('spotify_authorize', nest=nest_code, sync=1 if sync else 0) }}" class="btn-spotify">Try again</a>
+            <a href="{{ queue_path }}" class="btn-skip">Back to queue</a>
         </div>
     </body>
 </html>

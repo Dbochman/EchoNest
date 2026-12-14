@@ -339,17 +339,12 @@ class WebSocketManager(object):
 class MusicNamespace(WebSocketManager):
     def __init__(self, email, penalty, nest_id="main"):
         super(MusicNamespace, self).__init__()
-        try:
-            os.makedirs(CONF.OAUTH_CACHE_PATH)
-        except Exception:
-            pass
         self.logger = app.logger
         self.email = email
         self.penalty = penalty
         self.nest_id = nest_id
         # Create a per-nest DB instance
         self.db = DB(init_history_to_redis=False, nest_id=nest_id)
-        self.auth = _spotify_oauth(email)
         # Join nest on connect
         if nest_manager:
             try:
@@ -569,7 +564,7 @@ class MusicNamespace(WebSocketManager):
 
     def on_fetch_auth_token(self):
         logger.debug("fetch auth token")
-        token = _cached_spotify_token(self.auth)
+        token = _cached_spotify_token(_spotify_oauth(self.email))
         if token:
             logger.debug("update")
             self.emit('auth_token_update', dict(token=token['access_token'],
@@ -577,7 +572,7 @@ class MusicNamespace(WebSocketManager):
         else:
             logger.debug("refresh")
             analytics.track(self.db._r, 'spotify_oauth_stale', self.email)
-            self.emit('auth_token_refresh', self.auth.get_authorize_url())
+            self.emit('auth_token_refresh', '/spotify_connect/authorize')
 
     def on_fetch_airhorns(self):
         self.emit('airhorns', self.db.get_horns())
@@ -830,6 +825,12 @@ def require_auth():
                 session['fullname'] = 'Dev User'
                 return
         # Redirect to login for unauthenticated requests
+        if request.endpoint in ('nest_page', 'nest_code_catchall', 'main'):
+            session.pop('login_nest', None)
+        if request.endpoint in ('nest_page', 'nest_code_catchall'):
+            code = request.view_args['code']
+            if re.fullmatch(r'[a-zA-Z0-9-]{1,80}', code):
+                session['login_nest'] = code
         _log_action('auth_redirect', '-', path=request.path)
         return redirect('/login/')
 
@@ -1006,6 +1007,20 @@ def login():
     return render_template('login.html')
 
 
+def _queue_path(code):
+    """Resolve a Nest after an OAuth round trip, falling back to the main queue."""
+    if code and code != 'main' and nest_manager and re.fullmatch(r'[a-zA-Z0-9-]{1,80}', code):
+        code = code.upper() if _NEST_CODE_RE.fullmatch(code.upper()) else code.lower()
+        try:
+            nest = nest_manager.get_nest(code)
+        except (redis.RedisError, json.JSONDecodeError):
+            logger.warning('Could not resolve Nest invite during sign-in')
+            return '/'
+        if nest and nest.get('code') and not nest.get('is_main'):
+            return '/nest/' + nest['code']
+    return '/'
+
+
 @app.route('/login/google')
 def login_google():
     args = dict(scope="email profile", redirect_uri=REDIRECT_URI,
@@ -1054,10 +1069,7 @@ def auth_callback():
     _log_action('login', email)
     analytics.track(d._r, 'login', email)
 
-    # If already linked to Spotify, go home; otherwise prompt to connect.
-    if _cached_spotify_token(_spotify_oauth(email)):
-        return redirect('/')
-    return render_template('spotify_prompt.html', email=email)
+    return redirect(_queue_path(session.pop('login_nest', None)))
 
 
 @app.route('/logout/')
@@ -1068,7 +1080,7 @@ def logout():
 
 @app.route('/spotify_connect/')
 def spotify_connect():
-    return render_template('spotify_connect.html')
+    return redirect(_queue_path(session.pop('spotify_nest', None)))
 
 
 @app.route('/spotify_connect/authorize')
@@ -1077,6 +1089,8 @@ def spotify_authorize():
     email = session.get('email')
     if not email:
         return redirect('/login/')
+    session['spotify_nest'] = request.args.get('nest', 'main')[:80]
+    session['spotify_sync'] = request.args.get('sync') == '1'
     analytics.track(d._r, 'spotify_oauth_reconnect', email)
     auth = _spotify_oauth(email)
     if request.args.get('force') == '1':
@@ -1091,8 +1105,16 @@ def spotify_authorize():
 def spotify_callback():
     email = session['email']
     code = request.args.get('code')
+    sync = session.pop('spotify_sync', False)
+    nest = session.get('spotify_nest', 'main')
+
+    def connection_failed():
+        session.pop('spotify_nest', None)
+        return render_template('spotify_prompt.html', queue_path=_queue_path(nest),
+                               nest_code=nest, sync=sync)
+
     if not code:
-        return render_template('spotify_prompt.html', email=email, connect_failed=True)
+        return connection_failed()
     try:
         os.makedirs(CONF.OAUTH_CACHE_PATH)
     except Exception:
@@ -1103,8 +1125,10 @@ def spotify_callback():
         auth.get_access_token(code, check_cache=False, as_dict=False)
     except (spotipy.exceptions.SpotifyOauthError, requests.RequestException) as exc:
         logger.warning("Spotify authorization failed (%s)", type(exc).__name__)
-        return render_template('spotify_prompt.html', email=email, connect_failed=True)
+        return connection_failed()
     analytics.track(d._r, 'spotify_oauth_refresh', email)
+    if sync:
+        session['resume_audio'] = nest
     return redirect('/spotify_connect/')
 
 USEFUL_PROPS = ('artist', 'big_img', 'id', 'img', 'src', 'title', 'trackid', 'user',)
@@ -1143,6 +1167,7 @@ def queue_specific(id):
 @app.route('/')
 def main():
     return render_template('main.html',
+                           resume_audio=session.pop('resume_audio', None) == 'main',
                            nest_id='main', nest_code='main',
                            nest_name='Home Nest', is_main_nest=True)
 
@@ -1155,8 +1180,10 @@ def nest_page(code):
     nest = nest_manager.get_nest(code)
     if nest is None:
         return 'Nest not found', 404
+    nest_id = nest.get('nest_id', code)
     return render_template('main.html',
-                           nest_id=nest.get('nest_id', code),
+                           resume_audio=session.pop('resume_audio', None) == nest_id,
+                           nest_id=nest_id,
                            nest_code=code,
                            nest_name=nest.get('name', ''),
                            is_main_nest=False)
@@ -1247,7 +1274,7 @@ def signup():
     session['email'] = email
     session['fullname'] = 'Guest'
     analytics.track(d._r, 'signup', email)
-    return redirect('/')
+    return redirect(_queue_path(session.pop('login_nest', None)))
 
 
 

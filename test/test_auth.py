@@ -111,54 +111,131 @@ class TestAuthGate:
         assert b'Sign in with Google' in response.data
         assert 'email' not in session
 
-    def test_auth_callback_with_valid_spotify_token(self, google_login, cached_token):
-        token = json.loads(cached_token.read_text())
-        token['expires_at'] = int(time.time()) + 3600
-        cached_token.write_text(json.dumps(token))
+    @pytest.mark.parametrize('cache_state', ['missing', 'valid', 'expired'])
+    def test_login_joins_queue_without_spotify(self, google_login, client, tmp_path, monkeypatch, cache_state):
+        from flask import session
+
+        if cache_state != 'missing':
+            expires = int(time.time()) + 3600 if cache_state == 'valid' else 1
+            (tmp_path / 'user@allowed.com').write_text(json.dumps({
+                'access_token': 'old', 'refresh_token': 'old-refresh', 'expires_at': expires,
+            }))
+        oauth = Mock(side_effect=AssertionError('Spotify requested before playback'))
+        monkeypatch.setattr('app._spotify_oauth', oauth)
         response = google_login()
         assert response.status_code == 302
         assert response.location == '/'
+        assert session['email'] == 'user@allowed.com'
+        assert session['fullname'] == 'Listener'
+        queue = client.get(response.location)
+        assert queue.status_code == 200
+        assert b'Add a song' in queue.data
+        assert b'class="audio-options" hidden' in queue.data
+        oauth.assert_not_called()
 
-    def test_auth_callback_without_spotify(self, google_login):
+    @pytest.mark.parametrize('path', ['/nest/X7K2P', '/x7k2p', '/friday-nest'])
+    def test_login_returns_to_shared_nest(self, client, google_login, monkeypatch, path):
+        manager = Mock()
+        manager.get_nest.return_value = {'code': 'X7K2P', 'name': 'Friday Nest'}
+        monkeypatch.setattr('app.nest_manager', manager)
+        assert client.get(path).location == '/login/'
         response = google_login()
-        assert response.status_code == 200
-        assert b'Connect Spotify' in response.data
+        assert response.location == '/nest/X7K2P'
+        manager.get_nest.assert_called_once_with('friday-nest' if path == '/friday-nest' else 'X7K2P')
+        assert b'Friday Nest' in client.get(response.location).data
+        assert google_login().location == '/'
+
+    def test_invite_does_not_bypass_domain_restriction(self, client, google_login, monkeypatch):
+        from app import CONF
+
+        monkeypatch.setattr(CONF, 'ALLOWED_EMAIL_DOMAINS', ['private.example'])
+        client.get('/nest/X7K2P')
+        assert google_login().status_code == 403
+        assert client.get('/nest/X7K2P').location == '/login/'
+
+    def test_signup_returns_to_invited_nest(self, client, monkeypatch):
+        import app
+
+        manager = Mock()
+        manager.get_nest.return_value = {'code': 'X7K2P'}
+        monkeypatch.setattr(app, 'nest_manager', manager)
+        app.redis.StrictRedis.return_value.get.return_value = None
+        app.d.guest_exists.return_value = False
+        client.get('/nest/X7K2P')
+        response = client.post('/signup/', data={
+            'email': 'guest@example.com', 'password': 'example', 'confirm': 'example',
+        })
+        assert response.location == '/nest/X7K2P'
+
+    def test_unavailable_nest_returns_to_home(self, client, google_login, monkeypatch):
+        import redis
+
+        manager = Mock()
+        manager.get_nest.side_effect = [None, redis.ConnectionError()]
+        monkeypatch.setattr('app.nest_manager', manager)
+        client.get('/nest/X7K2P')
+        assert google_login().location == '/'
+        client.get('/logout/')
+        client.get('/nest/X7K2P')
+        assert google_login().location == '/'
+        assert manager.get_nest.call_count == 2
+
+    def test_queue_actions_do_not_load_spotify_account(self, client, monkeypatch):
+        import app
+
+        oauth = Mock(side_effect=AssertionError('Spotify requested before playback'))
+        monkeypatch.setattr(app, '_spotify_oauth', oauth)
+        monkeypatch.setattr(app, 'nest_manager', None)
+        monkeypatch.setattr(app.MusicNamespace, 'spawn', Mock())
+        monkeypatch.setattr(app, 'DB', Mock(return_value=app.d))
+        app.d._r.incr.return_value = 1
+        email = 'user@allowed.com'
+        with app.app.test_request_context('/socket/'):
+            socket = app.MusicNamespace(email, 0)
+            socket.on_add_song('spotify:track:example', 'spotify')
+            socket.on_vote('42', True)
+            socket.on_add_comment('42', email, 'Love this')
+            socket.on_jam('42')
+        app.d.add_spotify_song.assert_called_once_with(email, 'spotify:track:example', penalty=0)
+        app.d.vote.assert_called_once_with(email, '42', True)
+        app.d.add_comment.assert_called_once_with('42', email, 'Love this')
+        app.d.jam.assert_called_once_with('42', email)
+        oauth.assert_not_called()
+
+    def test_sync_without_spotify_offers_optional_connect(self, client):
+        import app
+
+        socket = Mock(email='new@allowed.com')
+        app.MusicNamespace.on_fetch_auth_token(socket)
+        socket.emit.assert_called_once_with('auth_token_refresh', '/spotify_connect/authorize')
 
     @pytest.mark.parametrize('error', [
         SpotifyOauthError('rejected', error='invalid_grant'),
         requests.Timeout('temporarily unavailable'),
     ])
-    def test_failed_spotify_refresh_keeps_google_session(
-            self, google_login, cached_token, monkeypatch, error):
-        from flask import session
+    def test_stale_token_offers_optional_connect(self, client, cached_token, monkeypatch, error):
+        import app
 
         refresh = Mock(side_effect=error)
         monkeypatch.setattr(SpotifyOAuth, 'refresh_access_token', refresh)
-        response = google_login()
+        socket = Mock(email=cached_token.name)
+        app.MusicNamespace.on_fetch_auth_token(socket)
         refresh.assert_called_once_with('old-refresh')
-        assert response.status_code == 200
-        assert b'Connect Spotify' in response.data
-        assert b'Skip for now' in response.data
-        assert session['email'] == 'user@allowed.com'
-        assert session['fullname'] == 'Listener'
+        socket.emit.assert_called_once_with('auth_token_refresh', '/spotify_connect/authorize')
         assert json.loads(cached_token.read_text())['refresh_token'] == 'old-refresh'
 
-    def test_expired_token_refreshes_without_prompt(self, google_login, cached_token, monkeypatch):
-        refresh = Mock(return_value={'access_token': 'refreshed'})
-        monkeypatch.setattr(SpotifyOAuth, 'refresh_access_token', refresh)
-        response = google_login()
-        refresh.assert_called_once_with('old-refresh')
-        assert response.status_code == 302
-        assert response.location == '/'
-
-    def test_stale_token_allows_audio_reconnect(self, client, cached_token, monkeypatch):
+    def test_sync_uses_refreshed_token(self, client, cached_token, monkeypatch):
         import app
 
-        refresh = Mock(side_effect=SpotifyOauthError('rejected', error='invalid_grant'))
+        refresh = Mock(return_value={'access_token': 'new', 'expires_at': int(time.time()) + 3600})
         monkeypatch.setattr(SpotifyOAuth, 'refresh_access_token', refresh)
-        socket = Mock(email=cached_token.name, auth=app._spotify_oauth(cached_token.name))
+        socket = Mock(email=cached_token.name)
         app.MusicNamespace.on_fetch_auth_token(socket)
-        socket.emit.assert_called_once_with('auth_token_refresh', socket.auth.get_authorize_url())
+        refresh.assert_called_once_with('old-refresh')
+        event, payload = socket.emit.call_args.args
+        assert event == 'auth_token_update'
+        assert payload['token'] == 'new'
+        assert payload['time_left'] > 0
 
     def test_stale_token_returns_device_api_unavailable(self, client, cached_token, monkeypatch):
         from app import CONF
@@ -183,15 +260,35 @@ class TestAuthGate:
         response = client.get('/authentication/spotify_callback?code=fresh')
         assert response.status_code == 302
         assert response.location == '/spotify_connect/'
+        assert client.get(response.location).location == '/'
+        assert b'window.RESUME_AUDIO = false' in client.get('/').data
         exchange.assert_called_once()
         assert exchange.call_args.kwargs['data']['grant_type'] == 'authorization_code'
         assert exchange.call_args.kwargs['data']['code'] == 'fresh'
         assert json.loads(cached_token.read_text())['refresh_token'] == 'new-refresh'
 
+    def test_authorizing_sync_returns_to_nest_and_resumes_once(self, client, monkeypatch):
+        manager = Mock()
+        manager.get_nest.return_value = {'code': 'X7K2P', 'nest_id': 'X7K2P'}
+        monkeypatch.setattr('app.nest_manager', manager)
+        monkeypatch.setattr(SpotifyOAuth, 'get_access_token', Mock())
+        with client.session_transaction() as session:
+            session['email'] = 'user@allowed.com'
+        start = client.get('/spotify_connect/authorize?nest=X7K2P&sync=1')
+        assert start.location.startswith('https://accounts.spotify.com/authorize')
+        queue = client.get('/authentication/spotify_callback?code=fresh', follow_redirects=True)
+        assert queue.request.path == '/nest/X7K2P'
+        assert b'window.RESUME_AUDIO = true' in queue.data
+        assert b'window.RESUME_AUDIO = false' in client.get(queue.request.path).data
+
     @pytest.mark.parametrize('query', ['code=fresh', 'error=access_denied'])
     def test_spotify_exchange_failure_offers_retry(self, client, cached_token, monkeypatch, query):
+        manager = Mock()
+        manager.get_nest.return_value = {'code': 'X7K2P'}
+        monkeypatch.setattr('app.nest_manager', manager)
         with client.session_transaction() as session:
             session['email'] = cached_token.name
+        client.get('/spotify_connect/authorize?nest=X7K2P&sync=1')
         exchange = Mock(side_effect=requests.Timeout('provider details'))
         monkeypatch.setattr(requests.Session, 'post', exchange)
         response = client.get('/authentication/spotify_callback?' + query)
@@ -199,7 +296,10 @@ class TestAuthGate:
         assert response.status_code == 200
         assert b'Spotify connection failed' in response.data
         assert b'provider details' not in response.data
-        assert b'Skip for now' in response.data
+        assert b'Back to queue' in response.data
+        assert b'href="/nest/X7K2P"' in response.data
+        assert b'window.RESUME_AUDIO = false' in client.get('/nest/X7K2P').data
+        assert b'Try again' in response.data
         assert json.loads(cached_token.read_text())['refresh_token'] == 'old-refresh'
 
 

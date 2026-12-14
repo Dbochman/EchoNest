@@ -541,10 +541,6 @@ function onYouTubeIframeAPIReady(){
           },
         });
     ytready = true;
-
-    if(!is_player) {
-        $('#make-player').text("sync audio");
-    }
 }
 
 function onYTError(event) {
@@ -595,6 +591,10 @@ function fix_player(src, id, pos, paused){
     if (src == 'spotify') {
       $('#ytapiplayer').data('youtube_hidden', 'true');
       $('#ytapiplayer').hide();
+      if (!auth_token) {
+        request_spotify_token();
+        return;
+      }
 
       // Only sync if this is a new track we haven't synced to yet
       if (last_synced_spotify_track != id) {
@@ -639,6 +639,7 @@ function fix_player(src, id, pos, paused){
 
 
 function spotify_play(id, pos, retries=5) {
+    if (!is_player || !auth_token || playerpaused || now_playing.get('trackid') !== id) return;
     // Use position_ms in the play request to start at the correct position
     // This works better than a separate seek call, especially for podcasts
     var playData = {
@@ -659,6 +660,21 @@ function spotify_play(id, pos, retries=5) {
         data: JSON.stringify(playData)
     }).fail(function(jqXHR, textStatus, errorThrown) {
         console.error("spotify_play error:", textStatus, errorThrown);
+        if (!is_player || now_playing.get('trackid') !== id) return;
+        if (jqXHR.status === 401) {
+            show_audio_options('Your Spotify connection expired. Connect again to sync audio.', true);
+            return;
+        }
+        if (jqXHR.status === 403 || jqXHR.status === 404) {
+            show_audio_options(jqXHR.status === 403
+                ? 'Spotify declined playback. Check Premium and app access. You can still use the queue.'
+                : 'Start a song on your Spotify device, then try Sync Audio again.', false);
+            return;
+        }
+        if (jqXHR.status === 429 || retries === 0) {
+            show_audio_options('Spotify playback is unavailable. You can keep browsing and try syncing later.', false);
+            return;
+        }
         // If play fails and we have retries, try again after a short delay
         if (retries > 0) {
             setTimeout(function() {
@@ -681,9 +697,8 @@ function resume_spotify_if_needed() {
     var trackid = now_playing.get('trackid');
     var pos = now_playing.get('pos') || 0;
 
-    // Use spotify_play which handles errors and includes the track URI
-    // This works even if no device was previously active
     if (trackid) {
+        last_synced_spotify_track = trackid;
         spotify_play(trackid, pos);
     }
 }
@@ -705,14 +720,25 @@ socket.on('search_token_update', function(data){
 });
 
 var auth_token_clear = 0;
+var token_pending = false;
+
+function request_spotify_token() {
+    if (!is_player || token_pending) return;
+    token_pending = true;
+    $('.sync-audio-btn').text('cancel sync');
+    socket.emit('fetch_auth_token');
+}
+
 socket.on('auth_token_update', function(data){
-    console.log("got a token! assigning");
+    if (!is_player || !token_pending) return;
+    token_pending = false;
+    $('.sync-audio-btn').text('disconnect audio');
     auth_token = data['token'];
     clearTimeout(auth_token_clear);
     auth_token_clear = setTimeout(function() {
         auth_token = null;
         auth_token_clear = 0;
-        socket.emit('fetch_auth_token');
+        if (now_playing.get('src') === 'spotify') request_spotify_token();
     }, data['time_left']*1000);
     // Resume Spotify playback now that we have a token
     resume_spotify_if_needed();
@@ -725,9 +751,9 @@ socket.on('auth_token_update', function(data){
     });
 });
 
-socket.on('auth_token_refresh', function(data){
-    console.log("server says call spotify_connect again");
-    spotify_connect(data);
+socket.on('auth_token_refresh', function(){
+    if (!is_player || !token_pending) return;
+    show_audio_options('Start a song in Spotify, then connect your Premium account to sync this device.', true);
 });
 
 socket.on('now_playing_update', function(data){
@@ -937,7 +963,7 @@ socket.on('do_airhorn', function(vol, name){
     // Use local volume (volumeBeforeMute) for airhorn playback, not server volume
     var localVol = localMuted ? 0 : volumeBeforeMute;
     vol = parseFloat(vol) * localVol / 100;
-    if (is_player) {
+    if (is_player && !token_pending) {
         console.log('AIRHOOORN');
         // pick a random airhorn
         // holy wow, this is way more complicated than it should be
@@ -1524,63 +1550,49 @@ function song_search_click(ev){
 
 is_player = false;
 auth_token = null;
-ignore_refresh = true;
 last_synced_spotify_track = null;
-function make_player(ev){
-    is_player = !is_player;
-    if(!is_player){
-        if (ytready) {
-            $('#make-player').text("sync audio");
-            Y.stopVideo();
-        } else {
-            $('#make-player').text("sync audio");
-        }
-        sc_player.stop();
-        spotify_stop();
-        last_spotify_track = null;
-        last_synced_spotify_track = null;
-        $('#ytapiplayer').css('z-index', 900);
-        // Restore sync audio button text when disconnected
-        $('#sync-audio-btn').text('sync audio');
-        return;
-    }
-    if (auth_token == null) {
-        console.log("fetching auth token");
-        ignore_refresh = false;
-        socket.emit('fetch_auth_token');
-    } else {
-        // Start playing the current track immediately
-        var src = now_playing.get('src');
-        var trackid = now_playing.get('trackid');
-        var pos = now_playing.get('pos') || 0;
-        if (src && trackid) {
-            fix_player(src, trackid, pos, playerpaused);
-        }
-    }
-    // Play a local airhorn so the user gets instant audio confirmation
-    _play_sync_confirmation();
-    socket.emit('request_volume');
 
-    $('#make-player').text('disconnect audio');
-    // Update echonest tab sync button, hide airhorn tab one
-    $('#sync-audio-btn').text('disconnect audio');
+function stop_sync() {
+    is_player = false;
+    token_pending = false;
+    clearTimeout(auth_token_clear);
+    auth_token = null;
+    last_synced_spotify_track = null;
+    $('.sync-audio-btn').text('sync audio');
 }
 
-function spotify_connect(url) {
-    if (ignore_refresh) {
+function show_audio_options(message, canConnect) {
+    stop_sync();
+    $('.audio-status').text(message);
+    $('.spotify-link').prop('hidden', !canConnect);
+    $('.sync-audio-btn, #connect-spotify').prop('hidden', true);
+    $('.audio-options').prop('hidden', false);
+}
+
+function dismiss_audio_options() {
+    $('.audio-options').prop('hidden', true);
+    $('.sync-audio-btn, #connect-spotify').prop('hidden', false);
+}
+
+function make_player(ev){
+    ev.preventDefault();
+    if (is_player) {
+        if (ytready) Y.stopVideo();
+        sc_player.stop();
+        spotify_stop();
+        stop_sync();
+        $('#ytapiplayer').css('z-index', 900);
         return;
     }
-    ignore_refresh = true;
-    var win = window.open(url, "Spotify Connect", "height=400,width=500,menubar=no,toolbar=no,location=no,status=no");
-    var timer = setInterval(function() {
-        if (win.closed) {
-            console.log('fetching auth token again');
-            socket.emit('fetch_auth_token');
-            clearInterval(timer);
-        } else {
-            console.log("why didn't the window close?!");
-        }
-    }, 1000);
+    is_player = true;
+    var src = now_playing.get('src');
+    if (src === 'spotify' || !src) {
+        request_spotify_token();
+    } else {
+        $('.sync-audio-btn').text('disconnect audio');
+        fix_player(src, now_playing.get('trackid'), now_playing.get('pos') || 0, playerpaused);
+    }
+    socket.emit('request_volume');
 }
 
 var playerpaused = false;
@@ -1597,6 +1609,7 @@ function pause_button(){
     }
 }
 function spotify_stop() {
+    if (!auth_token) return;
     last_spotify_track = null;
     $.ajax('https://api.spotify.com/v1/me/player/pause', {
         method: 'PUT',
@@ -1745,15 +1758,6 @@ function playSound(buffer, volume) {
 
 function onError() {
     console.log('Airhorn file did not load!  Try a refresh.');
-}
-
-function _play_sync_confirmation() {
-    sort_airhorns();
-    var names = _.keys(airhorn_map);
-    if (names.length === 0) return;
-    var name = names[Math.floor(Math.random() * names.length)];
-    var localVol = localMuted ? 0 : volumeBeforeMute;
-    playSound(airhorn_map[name], localVol / 100);
 }
 
 function loadAirHorn(url) {
@@ -2034,7 +2038,7 @@ function nestJoin(ev) {
                 var item = '<a href="/nest/' + n.code + '" class="nest-join-item">' +
                     '<span class="nest-join-name">' + _.escape(n.name) + '</span>' +
                     '<span class="nest-join-np">' + _.escape(detail) + '</span>' +
-                    '<span class="nest-join-members">' + members + ' listening</span>' +
+                    '<span class="nest-join-members">' + members + ' online</span>' +
                     '</a>';
                 $list.append(item);
             });
@@ -2128,8 +2132,12 @@ window.addEventListener('load', function(){
     $('#show-notifications').on('click', show_notifications);
     $('#search-results').on('click', '.playlist-result',
                                     playlist_result_click);
-    $('#make-player').on('click', make_player);
-    $('#sync-audio-btn').on('click', make_player);
+    $('#find-song').on('click', function() {
+        $('.menu-item[data-id="add-song"]').click();
+        $('#uri-query').focus();
+    });
+    $('.sync-audio-btn').on('click', make_player);
+    $('.audio-dismiss').on('click', dismiss_audio_options);
     $('#change-color').on('click', changeColors);
 
     // Load saved color theme
@@ -2191,5 +2199,6 @@ window.addEventListener('load', function(){
     socket.emit('get_free_horns');
     socket.emit('fetch_search_token');
     initialize_tabs();
+    if (window.RESUME_AUDIO) $('#sync-audio-btn').click();
 });
 
