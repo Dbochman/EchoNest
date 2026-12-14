@@ -23,7 +23,7 @@ import psycopg2
 import spotipy.oauth2
 import spotipy
 
-from flask import Flask, request, render_template, session, redirect, jsonify, make_response, Response, stream_with_context, abort
+from flask import Flask, request, render_template, session, redirect, jsonify, make_response, Response, stream_with_context, abort, url_for
 from flask_assets import Environment, Bundle
 
 from config import CONF
@@ -31,6 +31,7 @@ from db import DB, is_spotify_rate_limited, set_spotify_rate_limit, handle_spoti
 from nests import pubsub_channel, NestManager, refresh_member_ttl, member_key, members_key
 import analytics
 import slack
+from slack_app import create_slack_blueprint
 
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -191,6 +192,7 @@ def __setup_bundles():
 __setup_bundles()
 
 d = DB(False)
+app.register_blueprint(create_slack_blueprint(lambda: d))
 logger.setLevel(logging.DEBUG)
 
 # Initialize NestManager for nest CRUD operations
@@ -854,6 +856,14 @@ def require_auth():
 
     if CONF.HOSTNAME and request.host not in VALID_HOSTS:
         return redirect('http://%s' % CONF.HOSTNAME)
+    # Only the registered Slack endpoints use signed Slack requests or OAuth
+    # state in place of an EchoNest Google session.
+    if request.blueprint == 'slackbot':
+        return
+    if request.endpoint == 'spotify_callback' and request.args.get('state', '').startswith('slack-'):
+        # The Slack route checks both the browser session and the single-use state.
+        return redirect(url_for('slackbot.spotify_callback', state=request.args['state'],
+                                code=request.args.get('code', '')))
     if request.path in SAFE_PATHS:
         return
     for param_path in SAFE_PARAM_PATHS:
@@ -2171,6 +2181,7 @@ def api_events():
 
 # Reserved words that cannot be used as vanity codes
 _VANITY_RESERVED = frozenset({
+    'slack',
     'api', 'socket', 'login', 'signup', 'static', 'assets',
     'health', 'status', 'metrics', 'terms', 'privacy',
     'admin', 'nest', 'nests', 'volume', 'queue', 'playing',

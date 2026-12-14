@@ -9,6 +9,8 @@ import gevent
 
 from db import DB
 from nests import NestManager, should_delete_nest, count_active_members
+import slack_playback
+import slack_channels
 
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -126,11 +128,15 @@ def main():
         d.master_player()
         return
 
-    # Both loops run forever — run them as concurrent greenlets
+    # Playback integrations run independently of the queue clock.
     greenlets = [
         gevent.spawn(master_player_tick_all, nest_manager=nm),
         gevent.spawn(nest_cleanup_loop, nest_manager=nm, interval_seconds=60),
     ]
+    if slack_playback.configured():
+        main_nest = DB(init_history_to_redis=False, nest_id='main', redis_client=nm._r)
+        greenlets.append(gevent.spawn(slack_playback.run_slack_playback, main_nest))
+        greenlets.append(gevent.spawn(slack_channels.run, nm._r))
     gevent.joinall(greenlets)
 
 

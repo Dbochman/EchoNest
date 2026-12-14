@@ -157,6 +157,26 @@ def test_player_measures_elapsed_time_instead_of_counting_ticks(db, timed_track,
     assert timed_track[0] == 1_800_000_006_573
 
 
+@pytest.mark.parametrize('marker,should_skip', [('track:1', True), ('track:2', False), ('1', True)])
+def test_master_player_skips_only_the_requested_play(db, timed_track, monkeypatch, marker, should_skip):
+    import db as db_module
+
+    db.pop_next()
+    db._r.set(db._key('MISC|force-jump'), marker)
+    monkeypatch.setattr(db, 'ensure_queue_depth', lambda: None)
+    monkeypatch.setattr(db, '_peek_next_fill_song', lambda: None)
+    def advance(seconds):
+        timed_track[0] += round(seconds * 1000)
+    monkeypatch.setattr(db_module.time, 'sleep', advance)
+    start = timed_track[0]
+    def completed(song):
+        raise EndLoop
+    monkeypatch.setattr(db, '_complete_song', completed)
+    with pytest.raises(EndLoop):
+        db.master_player()
+    assert (timed_track[0] == start) == should_skip
+
+
 def test_master_player_stale_song_cleanup_runs_before_advancing(db, monkeypatch):
     monkeypatch.setattr(db, "get_now_playing", lambda: {"id": "1", "trackid": "spotify:track:abc", "src": "spotify"})
 

@@ -4,13 +4,18 @@ Posts deploy alerts, now-playing updates, and airhorn events to a Slack channel.
 If SLACK_WEBHOOK_URL is not configured, all functions are silent no-ops.
 """
 
+import html
 import json
 import logging
+import re
 import threading
+from pathlib import Path
+from urllib.parse import quote, unquote
 
 import requests
 
 from config import CONF
+from slack_ui import track_announcement_row
 
 logger = logging.getLogger(__name__)
 
@@ -19,13 +24,13 @@ def _get_url():
     return getattr(CONF, 'SLACK_WEBHOOK_URL', None) or None
 
 
-def post(text, blocks=None):
+def post(text, blocks=None, **options):
     """Fire-and-forget post to Slack. Never raises."""
     url = _get_url()
     if not url:
         return
 
-    payload = {'text': text}
+    payload = {'text': text, **options}
     if blocks:
         payload['blocks'] = blocks
 
@@ -116,64 +121,69 @@ def notify_now_playing(song):
     if not song or not _get_url():
         return
 
-    title = song.get('title', 'Unknown')
-    artist = song.get('artist', 'Unknown')
-    user = song.get('user', '')
-    img = song.get('img', '')
+    title = html.escape(' '.join(str(song.get('title') or 'Untitled').split())[:120], quote=False)
+    artist = html.escape(' '.join(str(song.get('artist') or 'Unknown artist').split())[:120], quote=False)
+    user = html.escape(' '.join(str(song.get('user') or '').split())[:120], quote=False)
+    credit = f' · added by {user}' if user else ''
 
-    track_link = _track_url(song)
-    artist_link = _artist_url(song)
+    def link(label, url):
+        if isinstance(url, str) and re.fullmatch(r'https?://[^\s<>|]+', url) and '|' not in label:
+            return f'<{html.escape(url, quote=False)}|{label}>'
+        return label
 
-    title_display = f"<{track_link}|{title}>" if track_link else f"*{title}*"
-    artist_display = f"<{artist_link}|{artist}>" if artist_link else f"*{artist}*"
-
-    big_img = song.get('big_img', '') or img
-
-    text = f"\U0001f3b5 Now Playing: {title} by {artist}\nAdded by {user}"
-
-    block = {
-        'type': 'section',
-        'text': {
-            'type': 'mrkdwn',
-            'text': f"\U0001f3b5 Now Playing: *{title_display}* by *{artist_display}*\nAdded by {user}",
-        },
-    }
-
-    if big_img:
-        block['accessory'] = {
-            'type': 'image',
-            'image_url': big_img,
-            'alt_text': f"{title} album art",
-        }
-
-    post(text, blocks=[block])
+    text = f'Now playing · {title} — {artist}{credit}'
+    line = f'Now playing · {link(title, _track_url(song))} — {link(artist, _artist_url(song))}{credit}'
+    row = track_announcement_row(dict(type='mrkdwn', text=line, verbatim=True), song.get('big_img') or song.get('img'))
+    post(text, blocks=[row], unfurl_links=False, unfurl_media=False)
 
 
-def notify_airhorn(user, airhorn_name, song_title, song_artist):
+_AUDIO_DIR = Path(__file__).resolve().parent / 'static' / 'audio'
+_AIRHORNS = {p.stem: p for p in _AUDIO_DIR.glob('*')
+             if p.suffix in ('.mp3', '.wav', '.ogg') and p.is_file() and not p.is_symlink()}
+
+
+def airhorn_audio(name):
+    if name is not None and not isinstance(name, str):
+        return None
+    return _AIRHORNS.get(unquote(name) if name and name != 'None' else 'airhorn')
+
+
+def airhorn_link(audio):
+    url = f'https://{CONF.HOSTNAME}/static/audio/{quote(audio.name, safe="")}'
+    return f'<{url}|Play {html.escape(audio.stem, quote=False)}>'
+
+
+def airhorn_text(user, audio):
+    text = f"📯 {html.escape(user, quote=False)} sounded an airhorn."
+    return f'{text} {airhorn_link(audio)}' if audio else text
+
+
+def notify_airhorn(user, airhorn_name):
     """Post airhorn event."""
-    if not _get_url():
-        return
+    if _get_url():
+        post(airhorn_text(user, airhorn_audio(airhorn_name)))
 
-    text = (
-        f"\U0001f4ef {user} blasted the *{airhorn_name}* airhorn!\n"
-        f"\U0001f3b5 During: {song_title} \u2014 {song_artist}"
-    )
-    post(text)
+
+def pause_text(user, paused):
+    user = html.escape(user, quote=False)
+    return f'⏸️ {user} paused playback.' if paused else f'▶️ {user} unpaused playback.'
 
 
 def notify_pause(user):
     """Post when playback is paused."""
-    post(f"\u23f8\ufe0f {user} paused playback.")
+    post(pause_text(user, True))
 
 
 def notify_skip(user, song_title, song_artist):
     """Post when a song is skipped."""
-    post(f"\u23ed\ufe0f {user} skipped *{song_title}* by *{song_artist}*")
+    title = html.escape(str(song_title or 'Untitled'), quote=False)
+    artist = html.escape(str(song_artist or 'Unknown artist'), quote=False)
+    post(f"⏭️ {html.escape(user, quote=False)} skipped *{title}* by *{artist}*")
 
 
 def notify_unpause(user):
     """Post when playback is unpaused."""
-    post(f"\u25b6\ufe0f {user} unpaused playback.")
+    post(pause_text(user, False))
 
 
 def notify_nest_created(nest):

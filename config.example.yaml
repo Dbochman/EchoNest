@@ -98,6 +98,14 @@ ECHONEST_SPOTIFY_EMAIL: ""
 # Create at: https://api.slack.com/messaging/webhooks
 SLACK_WEBHOOK_URL: ""
 
+# Optional installable Slack app. See docs/slack-bot.md. Use a private
+# local_config.yaml or environment variables shared by the web and player services.
+SLACK_APP_ID: ""
+SLACK_CLIENT_ID: ""
+SLACK_CLIENT_SECRET: ""
+SLACK_SIGNING_SECRET: ""
+SLACK_TOKEN_KEY: ""  # Independent Fernet key for Slack listeners' Spotify grants
+
 # echonest-sync desktop app: invite codes for token exchange
 # Users enter one of these codes in the onboarding dialog to get an API token
 SYNC_INVITE_CODES:

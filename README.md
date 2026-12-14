@@ -7,6 +7,7 @@ A collaborative music queue system for offices and parties. Users can search for
 ## Features
 
 - Spotify integration for music search and playback
+- Install EchoNest in Slack to browse and manage the shared queue, pause or skip tracks for the room, follow along on your own Spotify device, and receive announcements in channels you choose. [Slack setup and commands](docs/slack-bot.md)
 - Real-time WebSocket updates for queue changes
 - Voting system to promote/demote songs in queue
 - "Jam" button for showing appreciation

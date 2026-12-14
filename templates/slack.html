@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <title>{{ title }} · EchoNest</title>
+    <style>
+        * { box-sizing: border-box }
+        body { margin: 0; padding: 24px; min-height: 100vh; display: grid; place-items: center;
+               background: #111; color: #fafafa; font: 17px/1.5 system-ui, sans-serif }
+        main { width: min(100%, 30rem); min-width: 0 }
+        header { color: #1ed760; font-weight: 750 }
+        h1 { font-size: clamp(30px, 7vw, 46px); line-height: 1.1; letter-spacing: -.035em; margin: 24px 0 16px }
+        p { color: #c9c9c9; margin: 12px 0 24px }
+        code { display: block; user-select: all; background: #222; color: #8dfdb5; padding: 16px;
+               border: 1px solid #424242; border-radius: 8px; overflow-wrap: anywhere }
+        a { color: #1ed760 }
+        .install { display: inline-block; background: #1ed760; color: #111; text-decoration: none;
+                   padding: 12px 22px; border-radius: 8px; font-weight: 700 }
+        footer { color: #bbb; font-size: 14px; margin-top: 28px }
+    </style>
+</head>
+<body>
+<main>
+    <header>EchoNest / Slack</header>
+    <h1>{{ title }}</h1>
+    <p>{{ message }}</p>
+    {% if install %}
+        <a class="install" href="{{ url_for('slackbot.install') }}">Add to Slack</a>
+        <footer>Invite <strong>@EchoNest</strong> to each channel that should receive announcements.
+            An upgrade also enables the feed in channels that already include the app.
+            Use <strong>/echonest</strong> for private playback controls.</footer>
+    {% elif command %}
+        <code>{{ command }}</code>
+        <footer>Only use this command in your own Slack workspace. You can close this tab after running it.</footer>
+    {% else %}
+        <a href="{{ url_for('slackbot.home') }}">Back to EchoNest for Slack</a>
+    {% endif %}
+</main>
+</body>
+</html>

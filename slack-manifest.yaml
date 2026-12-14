@@ -1,0 +1,41 @@
+display_information:
+  name: EchoNest
+  description: Follow the live EchoNest queue on your own Spotify device.
+  background_color: "#151515"
+features:
+  app_home:
+    home_tab_enabled: true
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: EchoNest
+    always_online: false
+  slash_commands:
+    - command: /echonest
+      url: https://echone.st/slack/commands
+      description: See what’s playing, add a track, or listen along in the main Nest.
+      usage_hint: "[now | queue | add [track link] | skip | pause | resume | connect | listen | stop | disconnect | help]"
+      should_escape: false
+oauth_config:
+  redirect_urls:
+    - https://echone.st/slack/oauth/callback
+  scopes:
+    bot:
+      - commands
+      - chat:write
+      - channels:read
+      - groups:read
+      - files:write
+settings:
+  interactivity:
+    is_enabled: true
+    request_url: https://echone.st/slack/actions
+  event_subscriptions:
+    request_url: https://echone.st/slack/events
+    bot_events:
+      - app_uninstalled
+      - app_home_opened
+      - member_joined_channel
+      - member_left_channel
+  org_deploy_enabled: false
+  socket_mode_enabled: false

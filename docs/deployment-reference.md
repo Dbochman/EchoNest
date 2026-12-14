@@ -232,18 +232,21 @@ Tailscale SSH is the only network SSH path. UFW permits port 22 only on `tailsca
 
 Install `ops/sysctl/99-echonest.conf` as `/etc/sysctl.d/99-echonest.conf` so Redis background persistence can operate reliably under memory pressure.
 
-### Slack Notifications
+### Slack app and incoming webhook
 
-Set `SLACK_WEBHOOK_URL` in `local_config.yaml` to enable Slack notifications. The `slack.py` module posts fire-and-forget messages to the configured webhook:
+The installable app serves Slack commands, buttons and OAuth callbacks from the web service. The player service syncs listeners’ Spotify devices and delivers announcements to channels that have invited EchoNest. Both services need the app credentials and the same encryption key. [Slack app setup and permissions](slack-bot.md#operator-setup)
+
+For the optional incoming webhook, set `SLACK_WEBHOOK_URL` in `local_config.yaml`. The `slack.py` module sends the following messages to that webhook.
 
 | Event | When | Scope |
 |-------|------|-------|
-| Deploy notification | Every container start | Global |
+| Deploy notification | Web app startup, rate-limited to once per five minutes via Redis | Global |
 | Now-playing update | Song transition (with album art) | Main nest only |
 | Airhorn blast | User triggers airhorn | Main nest only |
+| Playback control | A member skips, pauses or resumes playback | Main nest only |
 | Nest created | New nest is created | Global |
 
-All notifications are no-ops when `SLACK_WEBHOOK_URL` is unset or empty.
+An empty webhook URL disables webhook delivery. Installed workspaces receive the app’s channel feed through their own Slack authorization.
 
 ---
 

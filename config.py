@@ -79,6 +79,8 @@ ENV_OVERRIDES = [
     'ECHONEST_SPOTIFY_EMAIL',
     'ECHONEST_ADMIN_EMAILS',
     'ECHONEST_SLACK_WEBHOOK_URL',
+    'SLACK_APP_ID', 'SLACK_CLIENT_ID', 'SLACK_CLIENT_SECRET',
+    'SLACK_SIGNING_SECRET', 'SLACK_TOKEN_KEY',
     'ECHONEST_SYNC_INVITE_CODES',
     'NESTS_ENABLED',
 ]
@@ -128,7 +130,7 @@ def __read_conf(*files):
                         except ValueError:
                             pass
             setattr(CONF, config_key, env_val)
-            logger.debug('Override from env: {0}={1}'.format(config_key, env_val))
+            logger.debug('Loaded configuration override for %s', config_key)
 
     # Ensure allowed domains are normalized even if only defined in YAML
     if hasattr(CONF, 'ALLOWED_EMAIL_DOMAINS'):

@@ -23,6 +23,7 @@ from config import CONF
 from history import PlayHistory
 import analytics
 import slack
+import slack_channels
 
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -278,6 +279,7 @@ class DB(object):
             self._key('MISC|current-done'),
             self._key('MISC|started-on'),
             self._key('MISC|now-playing-done'),
+            self._key('MISC|force-jump'),
         )
 
     def _complete_song(self, song):
@@ -1057,8 +1059,7 @@ class DB(object):
                 if timing is None:
                     break
                 self._r.expire(self._key('MISC|master-player'), 5)
-                if self._r.get(self._key('MISC|force-jump')):
-                    self._r.delete(self._key('MISC|force-jump'))
+                if self._r.get(self._key('MISC|force-jump')) in ('1', f'track:{song["id"]}'):
                     break
                 if timing['paused']:
                     # A long pause must not expire the song or its deadline.
@@ -1191,7 +1192,7 @@ class DB(object):
         grav = hashlib.md5(userid.strip().lower().encode('utf-8')).hexdigest()
         return 'http://www.gravatar.com/avatar/{0}?d=monsterid&s=180'.format(grav)
 
-    def _add_song(self, userid, song, force_first, penalty=0):
+    def _add_song(self, userid, song, force_first, penalty=0, *, queued_by=None):
         self._check_nest_active()
 
         queue_key = self._key('MISC|priority-queue')
@@ -1220,6 +1221,7 @@ class DB(object):
                     vote_key = self._key('QUEUE|VOTE|{0}'.format(id_value))
                     pipe.sadd(vote_key, userid)
                     pipe.zadd(queue_key, {str(id_value): score})
+                    slack_channels.enqueue(pipe, self.nest_id, 'added', song, detail=queued_by)
                     pipe.execute()
                     break
                 except redis.WatchError:
@@ -1467,7 +1469,7 @@ class DB(object):
         return episode
 
     def add_spotify_song(self, userid, trackid, penalty=0, force_first=False,
-                         scrobble=True):
+                         scrobble=True, *, queued_by=None):
         # we use the metadata API to get track info even though
         # the actual search is using core JS- could cause mismatches down
         # the line. until we can make bender run on core JS it's the best
@@ -1483,7 +1485,7 @@ class DB(object):
         else:
             song = self.get_spotify_song(trackid, scrobble)
 
-        new_id = self._add_song(userid, song, force_first, penalty)
+        new_id = self._add_song(userid, song, force_first, penalty, queued_by=queued_by)
 
         if scrobble and not is_episode:
             self.big_scrobble(userid, 'spotify:track:'+trackid.split(':')[-1])
@@ -1665,6 +1667,8 @@ class DB(object):
                         keys.extend(self._song_state_keys(sid))
                     pipe.delete(*keys)
                 pipe.delete(queue_key)
+                if song_ids:
+                    slack_channels.enqueue(pipe, self.nest_id, 'cleared')
                 pipe.execute()
                 break
             except redis.WatchError:
@@ -1675,8 +1679,16 @@ class DB(object):
 
     def kill_song(self, id, email):
         self._check_nest_active()
-        self._r.zrem(self._key('MISC|priority-queue'), id)
-        self._delete_song_state(id)
+        queue = self._key('MISC|priority-queue')
+        def remove(pipe):
+            queued = pipe.zscore(queue, id) is not None
+            title, artist = pipe.hmget(self._key('QUEUE|' + str(id)), 'title', 'artist')
+            pipe.multi()
+            pipe.zrem(queue, id)
+            self._delete_song_state(id, pipe)
+            if queued:
+                slack_channels.enqueue(pipe, self.nest_id, 'removed', dict(title=title, artist=artist))
+        self._r.transaction(remove, queue)
         self._msg('playlist_update')
 
     def get_additional_src(self):
@@ -1738,17 +1750,20 @@ class DB(object):
         raw['playlist_src'] = True
         return raw
 
-    def get_queued(self):
+    def get_queued(self, include_preview=True, limit=None):
         self._purge_stale_queue_entries()
         songs = self._r.zrange(self._key('MISC|priority-queue'), 0, -1, withscores=True)
         rv = []
         for k in songs:
+            if limit is not None and len(rv) >= limit:
+                break
             data = self.get_song_from_queue(k[0])
             if not data or 'src' not in data:
                 continue
             data["score"] = k[1]
             rv.append(data)
-        rv.append(self.get_additional_src())
+        if include_preview:
+            rv.append(self.get_additional_src())
         return rv
 
     def pop_next(self):
@@ -1791,6 +1806,7 @@ class DB(object):
                 pipe.setex(self._key('MISC|now-playing'), ttl, song)
                 pipe.setex(self._key('MISC|current-done'), ttl, pickle_dump_b64(done))
                 pipe.setex(self._key('MISC|started-on'), ttl, start.isoformat())
+                slack_channels.enqueue(pipe, self.nest_id, 'playing', data)
 
             self._r.transaction(begin_track, paused_key)
             self._msg('now_playing_update')
@@ -1847,7 +1863,8 @@ class DB(object):
         base_hot = [34, 34, 34]
         hot_color = [68, 68, 68]
         cold_color = [0, 0, 0]
-        user = self.get_song_from_queue(id).get('user', '')
+        song = self.get_song_from_queue(id)
+        user = song.get('user', '')
         self_down = user == userid and not up
         s_id = self._key('QUEUE|VOTE|{0}'.format(id))
         if (not self_down and
@@ -1929,21 +1946,54 @@ class DB(object):
         size = new_score - current_score
         logger.info("size:" + str(size))
         self._r.zincrby(self._key('MISC|priority-queue'), size, id)
+        if self.nest_id == 'main':
+            rank = self._r.zrank(self._key('MISC|priority-queue'), id)
+            if rank is not None and rank != exist_rank:
+                slack_channels.enqueue(self._r, self.nest_id, 'moved', song, rank + 1)
         self._msg('playlist_update')
 
-    def kill_playing(self, email):
+    def kill_playing(self, email, *, expected_id=None):
         self._check_nest_active()
-        if self.nest_id == "main":
-            playing = self.get_now_playing()
-            slack.notify_skip(email, playing.get('title', ''), playing.get('artist', '') if playing else '')
-        self._r.set(self._key('MISC|force-jump'), 1)
+        playing = self.get_now_playing()
+        play_id = str(playing.get('id') or '')
+        if not play_id or (expected_id is not None and play_id != expected_id):
+            return False
+        current = self._key('MISC|now-playing')
+        jump = self._key('MISC|force-jump')
+        target = 'track:' + play_id
+
+        def request_skip(pipe):
+            if pipe.get(current) != play_id or pipe.get(jump) in ('1', target):
+                return False
+            pipe.multi()
+            pipe.set(jump, target)
+            slack_channels.enqueue(pipe, self.nest_id, 'skip', playing, actor=email)
+            return True
+
+        accepted = self._r.transaction(request_skip, current, jump, value_from_callable=True)
+        if accepted and self.nest_id == 'main':
+            slack.notify_skip(email, playing.get('title', ''), playing.get('artist', ''))
+        return accepted
 
     def pause(self, email):
         self._check_nest_active()
-        self._r.set(self._key('MISC|paused'), self.server_ms(), nx=True)
+        paused_key = self._key('MISC|paused')
+
+        def freeze(pipe):
+            if pipe.exists(paused_key):
+                return False
+            now_ms = self.server_ms()
+            pipe.multi()
+            pipe.set(paused_key, now_ms)
+            slack_channels.enqueue(pipe, self.nest_id, 'pause', actor=email)
+            return True
+
+        if not self._r.transaction(freeze, paused_key, value_from_callable=True):
+            return False
         self._msg('now_playing_update')
         if self.nest_id == "main":
             slack.notify_pause(email)
+        return True
 
     def unpause(self, email):
         self._check_nest_active()
@@ -1952,6 +2002,8 @@ class DB(object):
         # A concurrent resume or track change must not shift the deadline twice.
         def resume(pipe):
             paused = int(pipe.get(paused_key) or 0)
+            if not paused:
+                return False
             current = pipe.get(end_key)
             elapsed = max(0, self.server_ms() - paused)
             pipe.multi()
@@ -1959,8 +2011,10 @@ class DB(object):
                 done = datetime.datetime.fromtimestamp(pickle_load_b64(current).timestamp() + elapsed / 1000)
                 pipe.set(end_key, pickle_dump_b64(done), keepttl=True)
             pipe.delete(paused_key)
+            slack_channels.enqueue(pipe, self.nest_id, 'resume', actor=email)
+            return True
 
-        self._r.transaction(resume, paused_key, end_key)
+        resumed = self._r.transaction(resume, paused_key, end_key, value_from_callable=True)
         # If the song timer expired while paused, clear stale now-playing
         # so the player loop advances to the next track immediately.
         now_playing_id = self._r.get(self._key('MISC|now-playing'))
@@ -1971,9 +2025,11 @@ class DB(object):
                 # Song data is gone, clean up the stale reference
                 self._clear_now_playing_state()
                 logger.info("unpause: cleared stale now-playing %s (no song data)", now_playing_id)
-        self._msg('now_playing_update')
-        if self.nest_id == "main":
-            slack.notify_unpause(email)
+        if resumed:
+            self._msg('now_playing_update')
+            if self.nest_id == "main":
+                slack.notify_unpause(email)
+        return resumed
 
     def trim_horns(self):
         logger.debug("TRIM HORNS")
@@ -2012,10 +2068,13 @@ class DB(object):
                     when=_now().isoformat(),
                     free=free, user=userid, artist=playing.get('artist', ''),
                     title=playing.get('title', ''))
-        self._r.rpush(self._key('AIRHORNS'), json.dumps(horn))
+        with self._r.pipeline() as pipe:
+            pipe.rpush(self._key('AIRHORNS'), json.dumps(horn))
+            slack_channels.enqueue(pipe, self.nest_id, 'horn', detail=name, actor=userid)
+            pipe.execute()
         self._msg('do_airhorn|0.4|%s' % name)  # volume of airhorn - may need to be tweaked, random choice for airhorn
         if self.nest_id == "main":
-            slack.notify_airhorn(userid, name, playing.get('title', ''), playing.get('artist', ''))
+            slack.notify_airhorn(userid, name)
 
     def airhorn(self, userid, name):
         self._check_nest_active()
